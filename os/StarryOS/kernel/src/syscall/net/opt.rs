@@ -414,7 +414,7 @@ macro_rules! call_dispatch {
             (SOL_SOCKET, SO_ERROR) => Error,
             (SOL_SOCKET, SO_DONTROUTE) => DontRoute as IntBool,   // stored but routing logic ignores it
             (SOL_SOCKET, SO_SNDBUF) => SendBuffer as Int<usize>,  // TODO: set is no-op, smoltcp uses fixed buffer
-            (SOL_SOCKET, SO_RCVBUF) => ReceiveBuffer as Int<usize>,// TODO: set is no-op, smoltcp uses fixed buffer
+            (SOL_SOCKET, SO_RCVBUF) => ReceiveBuffer as Int<usize>,// UDP applies it; TCP/raw ignore set
             (SOL_SOCKET, SO_KEEPALIVE) => KeepAlive as IntBool,
             (SOL_SOCKET, SO_RCVTIMEO) => ReceiveTimeout as Duration,
             (SOL_SOCKET, SO_SNDTIMEO) => SendTimeout as Duration,
@@ -505,7 +505,7 @@ pub fn sys_getsockopt(
 
     if let Ok(socket) = NetlinkSocket::from_fd(fd) {
         use linux_raw_sys::net::{
-            AF_NETLINK, SO_DOMAIN, SO_PROTOCOL, SO_REUSEADDR, SO_TYPE, SOL_SOCKET,
+            AF_NETLINK, SO_DOMAIN, SO_PROTOCOL, SO_RCVBUF, SO_REUSEADDR, SO_TYPE, SOL_SOCKET,
         };
 
         let value = match (level, optname) {
@@ -513,6 +513,9 @@ pub fn sys_getsockopt(
             (SOL_SOCKET, SO_TYPE) => Some(socket.socket_type() as i32),
             (SOL_SOCKET, SO_DOMAIN) => Some(AF_NETLINK as i32),
             (SOL_SOCKET, SO_PROTOCOL) => Some(socket.protocol() as i32),
+            (SOL_SOCKET, SO_RCVBUF) => {
+                Some(i32::try_from(socket.get_receive_buffer_size()).unwrap_or(i32::MAX)
+            },
             _ => None,
         };
         if let Some(value) = value {
@@ -709,7 +712,7 @@ pub fn sys_setsockopt(
             }
             (SOL_SOCKET, SO_RCVBUF | SO_RCVBUFFORCE) => {
                 let value = read_int_sockopt(current, optval, optlen)?;
-                socket.set_receive_buffer_size(value.max(0) as usize);
+                socket.set_receive_buffer_size(value.max(0) as usize, optname == SO_RCVBUFFORCE);
                 return Ok(0);
             }
             (SOL_SOCKET, SO_SNDBUF | SO_SNDBUFFORCE) => {

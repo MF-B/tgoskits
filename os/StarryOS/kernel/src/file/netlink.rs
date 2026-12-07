@@ -54,6 +54,14 @@ use crate::{
 /// Maximum number of queued receive messages per socket.  Matches
 /// libudev's default monitor buffer expectation (~32 messages × 4 KiB).
 const MAX_QUEUED: usize = 128;
+/// Default `SO_RCVBUF` for a new socket, the same as the Linux
+const DEFAULT_RECEIVE_BUFFER_SIZE: usize = 212_992;
+/// Linux `rmem_max`: cap of an unprivileged `SO_RCVBUF` request.
+const MAX_RECEIVE_BUFFER_SIZE: usize = 212_992;
+/// Linux `SOCK_MIN_RCVBUF`.
+const MIN_RECEIVE_BUFFER_SIZE: usize = 2_304;
+/// Upper bound of a single request accepted by `write`.
+const MAX_REQUEST_SIZE: usize = 64 * 1024;
 const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
 const NLM_F_MULTI: u16 = 2;
@@ -268,10 +276,11 @@ impl AddrFilter {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct NetlinkState {
     addr: Option<sockaddr_nl>,
     receive_buffer_size: usize,
+    queued_bytes: usize,
     passcred: bool,
     reuse_address: bool,
 }
@@ -290,6 +299,18 @@ pub struct NetlinkSocket {
 /// entries are pruned on each broadcast.
 static NETLINK_SOCKETS: LazyLock<Mutex<Vec<Weak<NetlinkSocket>>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
+
+impl Default for NetlinkState {
+    fn default() -> Self {
+        Self {
+            addr: None,
+            receive_buffer_size: DEFAULT_RECEIVE_BUFFER_SIZE,
+            queued_bytes: 0,
+            passcred: false,
+            reuse_address: false,
+        }
+    }
+}
 
 impl NetlinkSocket {
     pub fn new(protocol: u32, socket_type: u32) -> Arc<Self> {
@@ -336,8 +357,13 @@ impl NetlinkSocket {
         }
     }
 
-    pub fn set_receive_buffer_size(&self, size: usize) {
-        self.state.lock().receive_buffer_size = size;
+    pub fn set_receive_buffer_size(&self, size: usize, force: bool) {
+        let requested = if force { size } else { size.min(MAX_RECEIVE_BUFFER_SIZE) };
+        let effective = requested.saturating_mul(2).max(MIN_RECEIVE_BUFFER_SIZE);
+        self.state.lock().receive_buffer_size = effective;
+    }
+    pub fn get_receive_buffer_size(&self) -> usize {
+        self.state.lock().receive_buffer_size
     }
     pub fn set_passcred(&self, enabled: bool) {
         self.state.lock().passcred = enabled;
@@ -357,12 +383,27 @@ impl NetlinkSocket {
 
     /// Enqueue a kernel-originated datagram and wake readers.
     pub fn deliver_datagram(&self, payload: Vec<u8>) {
+        self.enqueue(payload);
+    }
+
+    fn enqueue(&self, payload: Vec<u8>) -> bool {
         let mut queue = self.queue.lock();
-        if queue.len() < MAX_QUEUED {
-            queue.push_back(payload);
-            drop(queue);
-            unsafe { self.poll_rx.wake(IoEvents::IN) };
+        {
+            let mut state = self.state.lock();
+            let fits = state
+                .queued_bytes
+                .checked_add(payload.len())
+                .is_some_and(|total| total <= state.receive_buffer_size);
+            if queue.len() >= MAX_QUEUED || !fits {
+                return false;
+            }
+            state.queued_bytes += payload.len();
         }
+        queue.push_back(payload);
+        drop(queue);
+        // Netlink message is queued before waking readers.
+        unsafe { self.poll_rx.wake(IoEvents::IN) };
+        true
     }
 
     fn local_pid(&self) -> u32 {
@@ -579,6 +620,8 @@ impl NetlinkSocket {
                 let Some(msg) = queue.pop_front() else {
                     return Err(StarryError::WouldBlock);
                 };
+                let mut state = self.state.lock();
+                state.queued_bytes = state.queued_bytes.saturating_sub(msg.len());
                 msg
             }
         };
@@ -611,13 +654,7 @@ pub fn broadcast(protocol: u32, group_mask: u32, payload: &[u8]) {
         if group_mask != 0 && subscribed & group_mask == 0 {
             continue;
         }
-        let mut queue = sock.queue.lock();
-        if queue.len() < MAX_QUEUED {
-            queue.push_back(payload.to_vec());
-            drop(queue);
-            // Netlink message is queued before waking readers.
-            unsafe { sock.poll_rx.wake(IoEvents::IN) };
-        }
+        sock.enqueue(payload.to_vec());
     }
 }
 
@@ -676,7 +713,7 @@ impl FileLike for NetlinkSocket {
     }
 
     fn write(&self, src: &mut IoSrc) -> StarryResult<usize> {
-        let size = src.remaining().min(64 * 1024);
+        let size = src.remaining().min(MAX_REQUEST_SIZE);
         let mut request = vec![0; size];
         let total = src.read(&mut request)?;
         request.truncate(total);
@@ -687,22 +724,7 @@ impl FileLike for NetlinkSocket {
             _ => None,
         };
         if let Some(response) = response {
-            let mut queue = self.queue.lock();
-            // Append the protocol reply alongside whatever async
-            // broadcasts (uevent, rtnetlink events) `broadcast()` may
-            // have already pushed onto this socket. Earlier revisions
-            // cleared the queue here, which let a request/response
-            // round-trip silently drop queued events the user-space
-            // listener had not yet drained — wrong for a single fd
-            // that is shared between event subscription and direct
-            // queries. Linux's netlink only drops on bounded
-            // backpressure, never as a side effect of `send_to`.
-            if queue.len() < MAX_QUEUED {
-                queue.push_back(response);
-                drop(queue);
-                // Netlink response is queued before waking readers.
-                unsafe { self.poll_rx.wake(IoEvents::IN) };
-            }
+            self.enqueue(response);
         }
         Ok(total)
     }

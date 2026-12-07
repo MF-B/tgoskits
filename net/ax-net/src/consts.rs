@@ -19,6 +19,10 @@ pub const TCP_RX_BUF_LEN: usize = 256 * 1024;
 pub const TCP_TX_BUF_LEN: usize = 256 * 1024;
 pub const UDP_RX_BUF_LEN: usize = 64 * 1024;
 pub const UDP_TX_BUF_LEN: usize = 64 * 1024;
+pub const UDP_RX_BYTES_PER_PACKET_SLOT: usize = 256;
+/// the length of RCVBUF is the same as the Linux
+pub const SO_RCVBUF_REQUEST_MAX: usize = 212_992;
+pub const SO_RCVBUF_MIN: usize = 2_304;
 pub const RAW_RX_BUF_LEN: usize = 64 * 1024;
 pub const RAW_TX_BUF_LEN: usize = 64 * 1024;
 pub const LISTEN_QUEUE_SIZE: usize = 512;
