@@ -27,7 +27,7 @@
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::atomic::{AtomicU8, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     task::Waker,
 };
 
@@ -48,7 +48,10 @@ use crate::{
     SOCKET_SET, SendFlags, SendOptions, Shutdown, SocketAddrEx, SocketDeferPollWake, SocketOps,
     addr::allocate_ephemeral_port,
     config::{DeviceBinding, InterfaceId},
-    consts::{UDP_RX_BUF_LEN, UDP_TX_BUF_LEN},
+    consts::{
+        SO_RCVBUF_MIN, SO_RCVBUF_REQUEST_MAX, UDP_RX_BUF_LEN, UDP_RX_BYTES_PER_PACKET_SLOT,
+        UDP_TX_BUF_LEN,
+    },
     flush_egress,
     general::GeneralOptions,
     get_control, interface_by_id,
@@ -93,7 +96,9 @@ pub struct UdpSocket {
     peer_addr: Mutex<Option<(IpEndpoint, IpAddress)>>,
     /// Permanent shutdown bits, published before waking local waiters.
     shutdown_state: AtomicU8,
-
+    /// Effective `SO_RCVBUF`: the payload byte budget of the receive queue.
+    rx_capacity: AtomicUsize,
+    rx_resize_pending: AtomicBool,
     /// Shared socket options and blocking helpers.
     general: GeneralOptions,
     /// Multiplexes protocol and timer wakeups to owned poll registrations.
@@ -120,13 +125,15 @@ impl UdpSocket {
     pub fn new() -> Self {
         Self {
             handle: SOCKET_SET.add(smol::Socket::new(
-                smol::PacketBuffer::new(vec![PacketMetadata::EMPTY; 256], vec![0; UDP_RX_BUF_LEN]),
-                smol::PacketBuffer::new(vec![PacketMetadata::EMPTY; 256], vec![0; UDP_TX_BUF_LEN]),
+                rx_packet_buffer(UDP_RX_BUF_LEN, 0),
+                tx_packet_buffer(),
             )),
             bind_lock: Mutex::new(()),
             local_addr: Mutex::new(None),
             peer_addr: Mutex::new(None),
             shutdown_state: AtomicU8::new(0),
+            rx_capacity: AtomicUsize::new(UDP_RX_BUF_LEN),
+            rx_resize_pending: AtomicBool::new(false),
 
             general: GeneralOptions::new(2, 2, 17), // SOCK_DGRAM
             poll_state: Arc::new(PollSet::new()),
@@ -352,7 +359,7 @@ impl Configurable for UdpSocket {
                 **size = UDP_TX_BUF_LEN;
             }
             O::ReceiveBuffer(size) => {
-                **size = UDP_RX_BUF_LEN;
+                **size = self.rx_capacity.load(Ordering::Relaxed);
             }
             O::Ipv4MulticastInterface(interface) => {
                 **interface = self.multicast.lock().output;
@@ -374,6 +381,11 @@ impl Configurable for UdpSocket {
         if let O::IpTos(tos) = option {
             self.general.set_ip_tos(*tos);
             self.sync_tracked_egress_ip_tos();
+            return Ok(true);
+        }
+
+        if let O::ReceiveBuffer(requested) = option {
+            self.set_receive_buffer(*requested);
             return Ok(true);
         }
 
@@ -661,8 +673,9 @@ impl SocketOps for UdpSocket {
             },
         };
 
+        let consumes = !options.flags.contains(RecvFlags::PEEK);
         request_poll();
-        self.with_smol_socket(|socket| {
+        let result = self.with_smol_socket(|socket| {
             if !socket.can_recv() {
                 // Linux dequeues datagrams before considering SHUT_RD. Its
                 // empty-queue EOF path is reached only by blocking receives;
@@ -747,7 +760,11 @@ impl SocketOps for UdpSocket {
                     }
                 }
             }
-        })
+        });
+        if consumes && self.rx_resize_pending.load(Ordering::Relaxed) {
+            self.with_smol_socket(|socket| self.resize_rx_buffer(socket));
+        }
+        result
     }
 
     fn local_addr(&self) -> NetResult<SocketAddrEx> {
@@ -812,8 +829,17 @@ impl Pollable for UdpSocket {
         let shutdown = self.shutdown_state.load(Ordering::Acquire);
         let mut events = IoEvents::empty();
         self.with_smol_socket(|socket| {
-            events.set(IoEvents::IN, socket.can_recv() || shutdown & RCV_SHUTDOWN != 0);
-            events.set(IoEvents::OUT, socket.can_send() || shutdown & SEND_SHUTDOWN != 0);
+            if self.rx_resize_pending.load(Ordering::Relaxed) {
+                self.resize_rx_buffer(socket);
+            }
+            events.set(
+                IoEvents::IN,
+                socket.can_recv() || shutdown & RCV_SHUTDOWN != 0,
+            );
+            events.set(
+                IoEvents::OUT,
+                socket.can_send() || shutdown & SEND_SHUTDOWN != 0,
+            );
         });
         events.set(IoEvents::RDHUP, shutdown & RCV_SHUTDOWN != 0);
         events.set(IoEvents::HUP, shutdown == SHUTDOWN_MASK);
@@ -836,23 +862,75 @@ impl Pollable for UdpSocket {
 }
 
 impl UdpSocket {
+    /// Applies a `SO_RCVBUF` request with Linux's cap, doubling and minimum.
+    fn set_receive_buffer(&self, requested: usize) {
+        let capacity = requested
+            .min(SO_RCVBUF_REQUEST_MAX)
+            .saturating_mul(2)
+            .max(SO_RCVBUF_MIN);
+        self.rx_capacity.store(capacity, Ordering::Relaxed);
+        self.with_smol_socket(|socket| self.resize_rx_buffer(socket));
+    }
+
+    /// Moves the queued datagrams into a receive buffer sized for
+    /// `rx_capacity`, or for exactly the queued bytes while they exceed it.
+    /// Records whether another resize is still needed.
+    fn resize_rx_buffer(&self, socket: &mut smol::Socket<'_>) {
+        let target = self.rx_capacity.load(Ordering::Relaxed);
+        let physical = socket.payload_recv_capacity();
+        let capacity = target.max(socket.recv_queue());
+        // smoltcp cannot move TX datagrams into another socket, so rebuilding
+        // waits until the protocol executor has dispatched them. `send_queue`
+        // counts payload bytes only, so a queued zero-length datagram is not
+        // detected and would be dropped by the rebuild.
+        if capacity != physical && socket.send_queue() == 0 {
+            let mut packets = Vec::new();
+            while let Ok((payload, meta)) = socket.recv() {
+                packets.push((payload.to_vec(), meta));
+            }
+            let mut rx_buffer = rx_packet_buffer(capacity, packets.len());
+            for (payload, meta) in packets {
+                rx_buffer
+                    .enqueue(payload.len(), meta)
+                    .expect("a fresh buffer holds the queued payload contiguously")
+                    .copy_from_slice(&payload);
+            }
+            let mut rebuilt = smol::Socket::new(rx_buffer, tx_packet_buffer());
+            if socket.is_open() {
+                rebuilt
+                    .bind(socket.endpoint())
+                    .expect("an open socket has a bindable endpoint");
+            }
+            rebuilt.set_hop_limit(socket.hop_limit());
+            rebuilt.set_multicast_hop_limit(socket.multicast_hop_limit());
+            rebuilt.set_multicast_loop(socket.multicast_loop());
+            *socket = rebuilt;
+            // The old socket's waker registrations were dropped with it.
+            self.register_smol_wakers(socket, IoEvents::IN | IoEvents::OUT);
+        }
+        let applied = socket.payload_recv_capacity() == target;
+        self.rx_resize_pending.store(!applied, Ordering::Relaxed);
+    }
+
+    fn register_smol_wakers(&self, socket: &mut smol::Socket<'_>, events: IoEvents) {
+        if events.contains(IoEvents::IN) {
+            socket.register_recv_waker(&Waker::from(Arc::new(SocketDeferPollWake::new(
+                self.poll_state.clone(),
+                IoEvents::IN,
+                self.readiness_version.clone(),
+            ))));
+        }
+        if events.contains(IoEvents::OUT) {
+            socket.register_send_waker(&Waker::from(Arc::new(SocketDeferPollWake::new(
+                self.poll_state.clone(),
+                IoEvents::OUT,
+                self.readiness_version.clone(),
+            ))));
+        }
+    }
+
     fn arm_poll_sources(&self, events: IoEvents) {
-        self.with_smol_socket(|socket| {
-            if events.contains(IoEvents::IN) {
-                socket.register_recv_waker(&Waker::from(Arc::new(SocketDeferPollWake::new(
-                    self.poll_state.clone(),
-                    IoEvents::IN,
-                    self.readiness_version.clone(),
-                ))));
-            }
-            if events.contains(IoEvents::OUT) {
-                socket.register_send_waker(&Waker::from(Arc::new(SocketDeferPollWake::new(
-                    self.poll_state.clone(),
-                    IoEvents::OUT,
-                    self.readiness_version.clone(),
-                ))));
-            }
-        });
+        self.with_smol_socket(|socket| self.register_smol_wakers(socket, events));
         if events.intersects(IoEvents::IN | IoEvents::OUT) {
             self.general
                 .register_waker(&Waker::from(Arc::new(SocketDeferPollWake::new(
@@ -884,6 +962,21 @@ impl Drop for UdpSocket {
     }
 }
 
+fn rx_packet_buffer(payload_capacity: usize, queued_packets: usize) -> smol::PacketBuffer<'static> {
+    let slots = payload_capacity
+        .div_ceil(UDP_RX_BYTES_PER_PACKET_SLOT)
+        .max(queued_packets)
+        .max(1);
+    smol::PacketBuffer::new(
+        vec![PacketMetadata::EMPTY; slots],
+        vec![0; payload_capacity],
+    )
+}
+
+fn tx_packet_buffer() -> smol::PacketBuffer<'static> {
+    smol::PacketBuffer::new(vec![PacketMetadata::EMPTY; 256], vec![0; UDP_TX_BUF_LEN])
+}
+
 fn get_ephemeral_port() -> NetResult<u16> {
     allocate_ephemeral_port(|port| {
         SOCKET_SET.udp_port_available(IpAddress::Ipv4(Ipv4Addr::UNSPECIFIED), port)
@@ -898,4 +991,170 @@ fn max_payload_len(remote: IpAddress) -> usize {
         IpAddress::Ipv6(_) => u16::MAX as usize - 8,
     };
     protocol_limit.min(UDP_TX_BUF_LEN)
+}
+
+#[cfg(test)]
+mod tests {
+    use smoltcp::{
+        iface::{Config, Interface, PollIngressSingleResult},
+        phy::{ChecksumCapabilities, Device, Loopback, Medium, TxToken},
+        time::Instant,
+        wire::{HardwareAddress, IpCidr, Ipv4Address, Ipv4Packet, Ipv4Repr, UdpPacket, UdpRepr},
+    };
+
+    use super::*;
+
+    const LOOPBACK: Ipv4Address = Ipv4Address::new(127, 0, 0, 1);
+    const SENDER_PORT: u16 = 32300;
+    const PAYLOAD_LEN: usize = 1000;
+    const BATCH: u32 = 400;
+
+    struct Loop {
+        device: Loopback,
+        interface: Interface,
+    }
+
+    impl Loop {
+        fn new() -> Self {
+            let mut device = Loopback::new(Medium::Ip);
+            let mut interface = Interface::new(
+                Config::new(HardwareAddress::Ip),
+                &mut device,
+                Instant::from_millis(0),
+            );
+            interface.update_ip_addrs(|addrs| addrs.push(IpCidr::new(LOOPBACK.into(), 8)).unwrap());
+            Self { device, interface }
+        }
+
+        /// Delivers one numbered datagram per sequence number to `port`.
+        /// Datagrams enter the device directly, so smoltcp TX state shared
+        /// with concurrently running tests never carries them.
+        fn deliver_batch(&mut self, port: u16) {
+            for seq in 0..BATCH {
+                let payload = numbered_payload(seq);
+                let udp = UdpRepr {
+                    src_port: SENDER_PORT,
+                    dst_port: port,
+                };
+                let ip = Ipv4Repr {
+                    src_addr: LOOPBACK,
+                    dst_addr: LOOPBACK,
+                    next_header: IpProtocol::Udp,
+                    payload_len: udp.header_len() + payload.len(),
+                    hop_limit: 64,
+                };
+                let checksum = ChecksumCapabilities::default();
+                let token = self.device.transmit(Instant::from_millis(0)).unwrap();
+                token.consume(ip.buffer_len() + ip.payload_len, |buffer| {
+                    let mut packet = Ipv4Packet::new_unchecked(buffer);
+                    ip.emit(&mut packet, &checksum);
+                    udp.emit(
+                        &mut UdpPacket::new_unchecked(packet.payload_mut()),
+                        &LOOPBACK.into(),
+                        &LOOPBACK.into(),
+                        payload.len(),
+                        |data| data.copy_from_slice(&payload),
+                        &checksum,
+                    );
+                });
+                let mut sockets = SOCKET_SET.inner.lock();
+                let result = self.interface.poll_ingress_single(
+                    Instant::from_millis(0),
+                    &mut self.device,
+                    &mut sockets,
+                );
+                assert_ne!(result, PollIngressSingleResult::None);
+            }
+        }
+    }
+
+    fn numbered_payload(seq: u32) -> Vec<u8> {
+        let mut payload = vec![seq as u8; PAYLOAD_LEN];
+        payload[..4].copy_from_slice(&seq.to_le_bytes());
+        payload
+    }
+
+    fn bound_socket(port: u16) -> UdpSocket {
+        let socket = UdpSocket::new();
+        socket.with_smol_socket(|socket| socket.bind((LOOPBACK, port)).unwrap());
+        socket
+    }
+
+    fn set_rcvbuf(socket: &UdpSocket, requested: usize) {
+        socket
+            .set_option(SetSocketOption::ReceiveBuffer(&requested))
+            .unwrap();
+    }
+
+    fn get_rcvbuf(socket: &UdpSocket) -> usize {
+        let mut size = 0;
+        socket
+            .get_option(GetSocketOption::ReceiveBuffer(&mut size))
+            .unwrap();
+        size
+    }
+
+    /// Reads until the queue is empty and returns the sequence numbers and
+    /// total payload bytes read, checking that every datagram is intact.
+    fn drain(socket: &UdpSocket) -> (Vec<u32>, usize) {
+        let mut sequences = Vec::new();
+        let mut bytes = 0;
+        let mut buffer = [0; PAYLOAD_LEN + 1];
+        loop {
+            match socket.try_recv(&mut buffer[..], &mut RecvOptions::default()) {
+                Ok(len) => {
+                    let seq = u32::from_le_bytes(buffer[..4].try_into().unwrap());
+                    assert_eq!(buffer[..len], numbered_payload(seq)[..]);
+                    sequences.push(seq);
+                    bytes += len;
+                }
+                Err(NetError::WouldBlock) => return (sequences, bytes),
+                Err(err) => panic!("unexpected UDP receive error: {err:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn rcvbuf_per_socket() {
+        let mut net = Loop::new();
+        let small = bound_socket(32301);
+        let large = bound_socket(32302);
+        set_rcvbuf(&small, 8 * 1024);
+        set_rcvbuf(&large, 128 * 1024);
+        assert_eq!(get_rcvbuf(&small), 16 * 1024);
+        assert_eq!(get_rcvbuf(&large), 256 * 1024);
+        set_rcvbuf(&large, 64 * 1024);
+        assert_eq!(get_rcvbuf(&small), 16 * 1024);
+        assert_eq!(get_rcvbuf(&large), 128 * 1024);
+        set_rcvbuf(&large, 128 * 1024);
+
+        net.deliver_batch(32301);
+        net.deliver_batch(32302);
+
+        // Payload accounting admits whole datagrams up to the effective size.
+        assert_eq!(drain(&small), ((0..16).collect(), 16_000));
+        let (large_seqs, large_bytes) = drain(&large);
+        assert_eq!(large_seqs, (0..262).collect::<Vec<_>>());
+        assert_eq!(large_bytes, 262_000);
+        assert!(large_bytes > UDP_RX_BUF_LEN);
+    }
+
+    #[test]
+    fn rcvbuf_shrink_keeps_queued() {
+        let mut net = Loop::new();
+        let socket = bound_socket(32303);
+        set_rcvbuf(&socket, 128 * 1024);
+        net.deliver_batch(32303);
+        assert!(socket.with_smol_socket(|socket| socket.recv_queue()) > 16 * 1024);
+
+        set_rcvbuf(&socket, 8 * 1024);
+        assert_eq!(get_rcvbuf(&socket), 16 * 1024);
+        // The queue (262 KB) exceeds the new size, so arrivals are dropped
+        // until it drains instead of being appended behind older datagrams.
+        net.deliver_batch(32303);
+        assert_eq!(drain(&socket), ((0..262).collect(), 262_000));
+
+        net.deliver_batch(32303);
+        assert_eq!(drain(&socket), ((0..16).collect(), 16_000));
+    }
 }
