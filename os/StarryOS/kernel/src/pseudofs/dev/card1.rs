@@ -313,8 +313,11 @@ impl Card1File {
         })
     }
 
-    fn submit_task_span(args: &RknpuSubmit, core_mask: u32) -> VfsResult<(usize, usize)> {
-        const MAX_TASKS: usize = 4095;
+    fn submit_task_span(
+        args: &RknpuSubmit,
+        core_mask: u32,
+        max_tasks: usize,
+    ) -> VfsResult<(usize, usize)> {
         let mut first = usize::MAX;
         let mut end = 0usize;
         let mut add_range = |start: u32, number: u32| -> VfsResult<()> {
@@ -342,7 +345,7 @@ impl Card1File {
                 return Err(VfsError::InvalidData);
             }
         }
-        if first == usize::MAX || end.checked_sub(first).is_none_or(|len| len > MAX_TASKS) {
+        if first == usize::MAX || end.checked_sub(first).is_none_or(|len| len > max_tasks) {
             return Err(VfsError::InvalidData);
         }
         Ok((first, end))
@@ -376,8 +379,9 @@ impl Card1File {
         &self,
         args: &RknpuSubmit,
         core_mask: u32,
+        max_tasks: usize,
     ) -> VfsResult<(usize, Vec<RknpuTask>)> {
-        let (first, end) = Self::submit_task_span(args, core_mask)?;
+        let (first, end) = Self::submit_task_span(args, core_mask, max_tasks)?;
         let task_size = mem::size_of::<RknpuTask>();
         let byte_offset = first.checked_mul(task_size).ok_or(VfsError::BadAddress)?;
         let byte_len = (end - first)
@@ -457,8 +461,8 @@ impl Card1File {
         if !current.as_thread().cred().has_cap_sys_rawio() {
             return Err(VfsError::OperationNotPermitted);
         }
-        let core_mask = rknpu::normalize_core_mask(args.core_mask).map_err(map_rknpu_err)?;
-        let (first, mut tasks) = self.load_tasks(args, core_mask)?;
+        let (core_mask, max_tasks) = rknpu::submit_layout(args.core_mask).map_err(map_rknpu_err)?;
+        let (first, mut tasks) = self.load_tasks(args, core_mask, max_tasks)?;
         let task_bytes = (tasks.len() as u64)
             .checked_mul(mem::size_of::<RknpuTask>() as u64)
             .ok_or(VfsError::BadAddress)?;
@@ -1331,18 +1335,37 @@ mod tests {
 
     #[test]
     fn submit_task_span_rejects_empty_and_unbounded_ranges() {
-        assert!(Card1File::submit_task_span(&RknpuSubmit::default(), RKNPU_CORE0_MASK).is_err());
+        assert!(Card1File::submit_task_span(&RknpuSubmit::default(), RKNPU_CORE0_MASK, 0xfff).is_err());
 
         let mut args = RknpuSubmit {
             task_start: u32::MAX,
             task_number: u32::MAX,
             ..RknpuSubmit::default()
         };
-        assert!(Card1File::submit_task_span(&args, RKNPU_CORE0_MASK).is_err());
+        assert!(Card1File::submit_task_span(&args, RKNPU_CORE0_MASK, 0xfff).is_err());
 
         args.task_start = 0;
         args.task_number = 4096;
-        assert!(Card1File::submit_task_span(&args, RKNPU_CORE0_MASK).is_err());
+        assert!(Card1File::submit_task_span(&args, RKNPU_CORE0_MASK, 0xfff).is_err());
+    }
+
+    #[test]
+    fn submit_task_span_uses_the_chips_16_bit_limit() {
+        let mut args = RknpuSubmit {
+            task_start: 380,
+            task_number: 6956,
+            ..RknpuSubmit::default()
+        };
+        assert!(Card1File::submit_task_span(&args, RKNPU_CORE0_MASK, 0xfff).is_err());
+        assert_eq!(
+            Card1File::submit_task_span(&args, RKNPU_CORE0_MASK, 0xffff).unwrap(),
+            (380, 7336)
+        );
+
+        args.task_number = 0xffff;
+        assert!(Card1File::submit_task_span(&args, RKNPU_CORE0_MASK, 0xffff).is_ok());
+        args.task_number += 1;
+        assert!(Card1File::submit_task_span(&args, RKNPU_CORE0_MASK, 0xffff).is_err());
     }
 
     #[test]
@@ -1359,7 +1382,7 @@ mod tests {
         args.subcore_task[4].task_number = u32::MAX;
 
         assert_eq!(
-            Card1File::submit_task_span(&args, RKNPU_CORE0_MASK).unwrap(),
+            Card1File::submit_task_span(&args, RKNPU_CORE0_MASK, 0xfff).unwrap(),
             (17, 18)
         );
     }

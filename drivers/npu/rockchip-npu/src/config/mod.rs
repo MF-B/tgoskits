@@ -5,6 +5,7 @@
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum RknpuType {
+    Rk3576,
     Rk3588,
 }
 

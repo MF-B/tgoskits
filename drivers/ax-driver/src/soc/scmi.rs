@@ -40,10 +40,9 @@ fn probe(probe: ProbeFdt<'_>) -> Result<(), OnProbeError> {
         .and_then(|prop| prop.get_u32_iter().next())
         .ok_or_else(|| OnProbeError::other(format!("[{}] has no shmem", info.node.name())))?;
     let (shmem_addr, shmem_size) = info
-        .node
-        .regs()
-        .into_iter()
-        .next()
+        .get_by_phandle(Phandle::from(shmem_phandle))
+        .and_then(|node| node.regs().into_iter().next())
+        .or_else(|| info.node.regs().into_iter().next())
         .map(|reg| {
             (
                 reg.address as usize,
@@ -51,6 +50,7 @@ fn probe(probe: ProbeFdt<'_>) -> Result<(), OnProbeError> {
             )
         })
         .unwrap_or_else(|| {
+            // Older RK3588 firmware descriptions did not expose the shared-memory node.
             warn!(
                 "[{}] SCMI shmem phandle {} cannot be resolved by rdrive; using RK3588 shmem \
                  fallback {:#x}+{:#x}",

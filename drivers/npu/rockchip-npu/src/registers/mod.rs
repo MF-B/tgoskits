@@ -103,6 +103,28 @@ impl RknpuCore {
         self.pc().version()
     }
 
+    /// Programs the RK3576 core 0 state after power-on or reset. The sequence
+    /// matches `rk3576_state_init` in the Rockchip RKNPU driver.
+    pub(crate) fn initialize_rk3576(&self) {
+        self.pc().base_address.set(1);
+        self.cna().s_pointer.set(0);
+        self.cna().data_size1.set(0x8000_0000);
+        self.cna().s_pointer.set(1);
+        self.cna().data_size1.set(0x8000_0000);
+        self.cna().s_pointer.set(0x1e);
+        mb();
+    }
+
+    pub(crate) fn completed_tasks(&self, config: &RknpuData) -> u32 {
+        // SAFETY: both chip variants specify an aligned status register inside
+        // the mapped PC register window.
+        let status = unsafe {
+            self.offset_ptr::<u32>(config.pc_task_status_offset as usize)
+                .read_volatile()
+        };
+        status & config.pc_task_number_mask
+    }
+
     pub(crate) fn submit_pc(
         &mut self,
         config: &RknpuData,

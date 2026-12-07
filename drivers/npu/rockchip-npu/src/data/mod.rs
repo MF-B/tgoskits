@@ -50,7 +50,23 @@ pub struct RknpuData {
 impl RknpuData {
     pub fn new(ty: RknpuType) -> Self {
         match ty {
+            RknpuType::Rk3576 => Self::new_3576(),
             RknpuType::Rk3588 => Self::new_3588(),
+        }
+    }
+
+    fn new_3576() -> Self {
+        Self {
+            pc_task_number_bits: 16,
+            pc_task_number_mask: 0xffff,
+            pc_task_status_offset: 0x48,
+            pc_dma_ctrl: 1,
+            irqs: &RKNN_IRQS[..2],
+            max_submit_number: 0xffff,
+            core_mask: 0x3,
+            // The fixed-rate path allocates in DDR. Report no on-chip buffer
+            // capacity until the driver can actually map RK3576 SRAM.
+            ..Self::new_3588()
         }
     }
 
@@ -64,7 +80,7 @@ impl RknpuData {
             pc_task_number_mask: 0xfff,
             pc_task_status_offset: 0x3c,
             pc_dma_ctrl: 0,
-            irqs: RK3588_IRQS,
+            irqs: RKNN_IRQS,
             nbuf_phyaddr: 0,
             nbuf_size: 0,
             max_submit_number: (1u64 << 12) - 1u64,
@@ -77,7 +93,7 @@ impl RknpuData {
     }
 }
 
-const RK3588_IRQS: &[NpuIrq] = &[
+const RKNN_IRQS: &[NpuIrq] = &[
     NpuIrq {
         name: "npu0_irq",
         irq_hdl: |_, _| None,

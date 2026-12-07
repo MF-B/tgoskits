@@ -19,10 +19,10 @@ use rockchip_npu::{Rknpu, RknpuConfig, RknpuType};
 
 use crate::mmio::iomap;
 
-const RK3588_NPU_CLOCK_NAME: &str = "clk_npu";
+const NPU_CLOCK_NAME: &str = "clk_npu";
 // Highest RK3588 NPU OPP that needs no more than the firmware-provided 750 mV.
 const RK3588_NPU_FIXED_RATE_HZ: u64 = 800_000_000;
-const RK3588_NPU_SUPPLY: &str = "rknpu-supply";
+const NPU_SUPPLY: &str = "rknpu-supply";
 const RK3588_NPU_MEM_SUPPLY: &str = "mem-supply";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -49,7 +49,7 @@ crate::model_register!(
     priority: ProbePriority::DEFAULT,
     probe_kinds: &[
         ProbeKind::Fdt {
-            compatibles: &["rockchip,rk3588-rknpu"],
+            compatibles: &["rockchip,rk3588-rknpu", "rockchip,rk3576-rknpu"],
             on_probe: probe
         }
     ],
@@ -94,6 +94,7 @@ impl RknpuDevice {
                     Error::Quarantined
                 })?;
             }
+            self.core.restore_register_state();
             Ok(())
         })
     }
@@ -131,13 +132,25 @@ impl DriverGeneric for RknpuDevice {
 
 fn probe(probe: ProbeFdt<'_>) -> Result<(), OnProbeError> {
     let (info, plat_dev) = probe.into_parts();
-    prepare_resources(&info)?;
-    configure_fixed_clock(&info)?;
+    let rknpu_type = info
+        .node
+        .as_node()
+        .compatibles()
+        .find_map(|compatible| match compatible {
+            "rockchip,rk3576-rknpu" => Some(RknpuType::Rk3576),
+            "rockchip,rk3588-rknpu" => Some(RknpuType::Rk3588),
+            _ => None,
+        })
+        .ok_or_else(|| OnProbeError::other("unsupported Rockchip NPU compatible"))?;
+    match rknpu_type {
+        RknpuType::Rk3576 => prepare_rk3576(&info)?,
+        RknpuType::Rk3588 => {
+            prepare_resources(&info)?;
+            configure_fixed_clock(&info)?;
+        }
+    }
+    let config = RknpuConfig { rknpu_type };
     let regs = info.node.regs();
-
-    let config = RknpuConfig {
-        rknpu_type: RknpuType::Rk3588,
-    };
 
     let mut base_regs = Vec::new();
     let page_size = 0x1000;
@@ -162,9 +175,19 @@ fn probe(probe: ProbeFdt<'_>) -> Result<(), OnProbeError> {
     if resets.is_empty() {
         return Err(OnProbeError::other("RKNPU node has no reset line"));
     }
-    let core = Rknpu::new(&base_regs, config, dma).map_err(|error| {
-        OnProbeError::other(format!("failed to initialize RK3588 NPU: {error}"))
+    let mut core = Rknpu::new(&base_regs, config, dma).map_err(|error| {
+        OnProbeError::other(format!("failed to initialize {rknpu_type:?} NPU: {error}"))
     })?;
+    core.restore_register_state();
+    if rknpu_type == RknpuType::Rk3576 {
+        let version = core.get_hw_version();
+        if version == 0 || version == u32::MAX {
+            return Err(OnProbeError::other(format!(
+                "unexpected RK3576 NPU version {version:#x}"
+            )));
+        }
+        info!("RK3576 NPU hardware version {version:#x}");
+    }
     let npu = RknpuDevice {
         core,
         resets,
@@ -172,6 +195,30 @@ fn probe(probe: ProbeFdt<'_>) -> Result<(), OnProbeError> {
     };
     plat_dev.register(npu);
     info!("NPU registered successfully");
+    Ok(())
+}
+
+fn prepare_rk3576(info: &FdtInfo<'_>) -> Result<(), OnProbeError> {
+    // The ROCK 4D firmware provides the boot-on NPU rail. Apply the DT's fixed
+    // DSU clock and enable the bus clocks before releasing the power domains.
+    let report = info.prepare_resources(
+        ResourcePrepareConfig::default()
+            .with_assigned_clocks()
+            .with_supply(NPU_SUPPLY)
+            .without_reset_deassert()
+            .with_named_clock_rate(NPU_CLOCK_NAME),
+    )?;
+    for domain in info.power_domain_lines()? {
+        domain.power_on()?;
+    }
+    for reset in info.reset_lines()? {
+        reset.deassert()?;
+    }
+    let rate = report
+        .clock_rate(NPU_CLOCK_NAME)
+        .filter(|rate| *rate != 0)
+        .ok_or_else(|| OnProbeError::other("RK3576 NPU clock rate unavailable"))?;
+    info!("RK3576 NPU startup clock: {rate} Hz ({NPU_CLOCK_NAME})");
     Ok(())
 }
 
@@ -187,7 +234,7 @@ fn prepare_resources(info: &FdtInfo<'_>) -> Result<(), OnProbeError> {
             .with_assigned_clocks()
             .with_power_domains()
             .with_optional_clock_providers()
-            .with_supply(RK3588_NPU_SUPPLY)
+            .with_supply(NPU_SUPPLY)
             .with_supply(RK3588_NPU_MEM_SUPPLY),
     )?;
     Ok(())
@@ -196,9 +243,9 @@ fn prepare_resources(info: &FdtInfo<'_>) -> Result<(), OnProbeError> {
 fn configure_fixed_clock(info: &FdtInfo<'_>) -> Result<(), OnProbeError> {
     // The firmware-owned SCMI clock cannot be retuned without its driver, so keep the
     // rate the firmware set before handoff instead of failing the whole probe.
-    let Some(clock) = info.find_optional_clock_line_by_name(RK3588_NPU_CLOCK_NAME)? else {
+    let Some(clock) = info.find_optional_clock_line_by_name(NPU_CLOCK_NAME)? else {
         warn!(
-            "RK3588 NPU {RK3588_NPU_CLOCK_NAME} has no rdrive clock provider; keeping the rate \
+            "RK3588 NPU {NPU_CLOCK_NAME} has no rdrive clock provider; keeping the rate \
              configured before handoff"
         );
         return Ok(());
@@ -294,9 +341,16 @@ pub fn submit_available() -> Result<bool, Error> {
 /// Card-specific validation uses this result to select only task descriptors
 /// that the portable RKNPU submit path will consume.
 pub fn normalize_core_mask(requested_mask: u32) -> Result<u32, Error> {
+    submit_layout(requested_mask).map(|(core_mask, _)| core_mask)
+}
+
+/// Resolve the active cores and descriptor limit from one device lookup.
+pub fn submit_layout(requested_mask: u32) -> Result<(u32, usize), Error> {
     with_npu(|npu| {
-        npu.normalize_core_mask(requested_mask)
-            .map_err(|_| Error::InvalidData)
+        let core_mask = npu
+            .normalize_core_mask(requested_mask)
+            .map_err(|_| Error::InvalidData)?;
+        Ok((core_mask, npu.max_submit_tasks()))
     })
 }
 

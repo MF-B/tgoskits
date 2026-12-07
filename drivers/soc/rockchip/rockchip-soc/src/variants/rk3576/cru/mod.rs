@@ -13,6 +13,12 @@ const CLKSEL_CON_OFFSET: u32 = 0x0300;
 const CLKGATE_CON_OFFSET: u32 = 0x0800;
 const SOFTRST_CON_OFFSET: u32 = 0x0a00;
 
+const ACLK_RKNN0: ClkId = ClkId::new(235);
+const ACLK_RKNN1: ClkId = ClkId::new(236);
+const HCLK_RKNN_ROOT: ClkId = ClkId::new(237);
+const CLK_RKNN_DSU0: ClkId = ClkId::new(238);
+const ACLK_RKNN_CBUF: ClkId = ClkId::new(246);
+const HCLK_RKNN_CBUF: ClkId = ClkId::new(250);
 const CCLK_SRC_SDMMC0: ClkId = ClkId::new(303);
 const HCLK_SDMMC0: ClkId = ClkId::new(304);
 
@@ -24,6 +30,15 @@ const SDMMC_DIV_MASK: u32 = 0x3f << SDMMC_DIV_SHIFT;
 const SDMMC_GATE_INDEX: u32 = 43;
 const CCLK_SDMMC_GATE: u32 = 1 << 1;
 const HCLK_SDMMC_GATE: u32 = 1 << 2;
+
+// ROCK 4D assigns the RKNN DSU clock to 198 MHz at boot, using GPLL / 6.
+const RKNN_CLKSEL_INDEX: u32 = 86;
+const RKNN_DSU0_FIXED_HZ: u64 = 198_000_000;
+const RKNN_DSU0_MUX_SHIFT: u32 = 7;
+const RKNN_DSU0_DIV_SHIFT: u32 = 2;
+const RKNN_DSU0_SELECT_MASK: u32 = (0x3 << RKNN_DSU0_MUX_SHIFT) | (0x1f << RKNN_DSU0_DIV_SHIFT);
+const RKNN_DSU0_GATE: (u32, u32) = (31, 1 << 5);
+const RKNN_HCLK_ROOT_GATE: (u32, u32) = (31, 1 << 4);
 
 #[derive(Clone, Copy)]
 struct ClockParent {
@@ -68,32 +83,59 @@ impl Cru {
         }
     }
 
-    fn gate_mask(id: ClkId) -> Option<u32> {
+    fn gate(id: ClkId) -> Option<(u32, u32)> {
         match id {
-            CCLK_SRC_SDMMC0 => Some(CCLK_SDMMC_GATE),
-            HCLK_SDMMC0 => Some(HCLK_SDMMC_GATE),
+            CCLK_SRC_SDMMC0 => Some((SDMMC_GATE_INDEX, CCLK_SDMMC_GATE)),
+            HCLK_SDMMC0 => Some((SDMMC_GATE_INDEX, HCLK_SDMMC_GATE)),
+            ACLK_RKNN0 => Some((28, 1 << 9)),
+            ACLK_RKNN1 => Some((29, 1 << 0)),
+            HCLK_RKNN_ROOT => Some(RKNN_HCLK_ROOT_GATE),
+            CLK_RKNN_DSU0 => Some(RKNN_DSU0_GATE),
+            ACLK_RKNN_CBUF => Some((32, 1 << 0)),
+            HCLK_RKNN_CBUF => Some((32, 1 << 12)),
             _ => None,
         }
     }
 
     fn clk_enable(&mut self, id: ClkId) -> ClockResult<()> {
-        let mask = Self::gate_mask(id).ok_or_else(|| ClockError::unsupported(id))?;
-        self.write_mask(clkgate_con(SDMMC_GATE_INDEX), mask, 0);
+        let (index, mask) = Self::gate(id).ok_or_else(|| ClockError::unsupported(id))?;
+        // The NPU uses shared parent clocks. Leave them on when an individual
+        // child gate is disabled so the other core and CBUF can keep running.
+        let parent = match id {
+            ACLK_RKNN0 | ACLK_RKNN1 | ACLK_RKNN_CBUF => Some(RKNN_DSU0_GATE),
+            HCLK_RKNN_CBUF => Some(RKNN_HCLK_ROOT_GATE),
+            _ => None,
+        };
+        if let Some((parent_index, parent_mask)) = parent {
+            self.write_mask(clkgate_con(parent_index), parent_mask, 0);
+        }
+        self.write_mask(clkgate_con(index), mask, 0);
         Ok(())
     }
 
     fn clk_disable(&mut self, id: ClkId) -> ClockResult<()> {
-        let mask = Self::gate_mask(id).ok_or_else(|| ClockError::unsupported(id))?;
-        self.write_mask(clkgate_con(SDMMC_GATE_INDEX), mask, mask);
+        let (index, mask) = Self::gate(id).ok_or_else(|| ClockError::unsupported(id))?;
+        self.write_mask(clkgate_con(index), mask, mask);
         Ok(())
     }
 
     fn clk_is_enabled(&self, id: ClkId) -> ClockResult<bool> {
-        let mask = Self::gate_mask(id).ok_or_else(|| ClockError::unsupported(id))?;
-        Ok(self.read(clkgate_con(SDMMC_GATE_INDEX)) & mask == 0)
+        let (index, mask) = Self::gate(id).ok_or_else(|| ClockError::unsupported(id))?;
+        Ok(self.read(clkgate_con(index)) & mask == 0)
     }
 
     fn clk_get_rate(&self, id: ClkId) -> ClockResult<u64> {
+        if id == CLK_RKNN_DSU0 {
+            let value = self.read(clksel_con(RKNN_CLKSEL_INDEX));
+            let selector = (value >> RKNN_DSU0_MUX_SHIFT) & 0x3;
+            let parent_hz = match selector {
+                0 => GPLL_HZ,
+                1 => CPLL_HZ,
+                _ => return Err(ClockError::invalid_clock_source(id, selector)),
+            };
+            let divider = ((value >> RKNN_DSU0_DIV_SHIFT) & 0x1f) + 1;
+            return Ok(parent_hz / u64::from(divider));
+        }
         if id != CCLK_SRC_SDMMC0 {
             return Err(ClockError::unsupported(id));
         }
@@ -108,6 +150,18 @@ impl Cru {
     }
 
     fn clk_set_rate(&mut self, id: ClkId, rate_hz: u64) -> ClockResult<u64> {
+        if id == CLK_RKNN_DSU0 {
+            if rate_hz != RKNN_DSU0_FIXED_HZ {
+                return Err(ClockError::invalid_rate(id, rate_hz));
+            }
+            let gpll_divider = (GPLL_HZ / RKNN_DSU0_FIXED_HZ) as u32;
+            self.write_mask(
+                clksel_con(RKNN_CLKSEL_INDEX),
+                RKNN_DSU0_SELECT_MASK,
+                (gpll_divider - 1) << RKNN_DSU0_DIV_SHIFT,
+            );
+            return self.clk_get_rate(id);
+        }
         if id != CCLK_SRC_SDMMC0 {
             return Err(ClockError::unsupported(id));
         }

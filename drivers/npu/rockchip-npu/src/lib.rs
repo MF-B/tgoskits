@@ -84,7 +84,6 @@ pub enum RknpuAction {
 
 pub struct Rknpu {
     base: Vec<RknpuCore>,
-    #[allow(dead_code)]
     config: RknpuConfig,
     data: RknpuData,
     dma: DeviceDma,
@@ -122,6 +121,9 @@ impl Rknpu {
             return Err(RknpuError::IommuError);
         }
         let data = RknpuData::new(config.rknpu_type);
+        if config.rknpu_type == RknpuType::Rk3576 && base_addrs.len() != data.irqs.len() {
+            return Err(RknpuError::InvalidParameter);
+        }
 
         Ok(Self {
             base: base_addrs
@@ -135,6 +137,19 @@ impl Rknpu {
             gem: GemPool::new(dma),
             auto_core_cursor: 0,
         })
+    }
+
+    /// Reinitializes chip-specific register state after power-up or a reset.
+    /// The caller must keep the device powered and its clocks enabled.
+    pub fn restore_register_state(&mut self) {
+        if self.config.rknpu_type == RknpuType::Rk3576 {
+            self.base[0].initialize_rk3576();
+        }
+    }
+
+    /// Maximum number of descriptors in one hardware task batch.
+    pub fn max_submit_tasks(&self) -> usize {
+        self.data.max_submit_number as usize
     }
 
     pub fn dma(&self) -> &DeviceDma {

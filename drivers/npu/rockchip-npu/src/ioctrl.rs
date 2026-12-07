@@ -337,7 +337,8 @@ impl Rknpu {
             return Err(RknpuError::InvalidParameter);
         }
 
-        if !LOGGED_SUBMIT_CORE_LAYOUT.swap(true, Ordering::Relaxed) {
+        let first_submit = !LOGGED_SUBMIT_CORE_LAYOUT.swap(true, Ordering::Relaxed);
+        if first_submit {
             warn!(
                 "rknpu submit: core_mask={:#x} active_cores={} subcore_layout={:?}",
                 core_mask, use_core_num, states
@@ -351,7 +352,7 @@ impl Rknpu {
         }
 
         let mut wait_count: u64 = 0;
-        poll_until_ready(deadline, clock, || {
+        let result = poll_until_ready(deadline, clock, || {
             let mut progressed = false;
             for state in states.iter_mut().filter(|state| state.inflight) {
                 progressed |= self.poll_core_completion(state, args, tasks)?;
@@ -368,7 +369,32 @@ impl Rknpu {
                 }
             }
             Ok((!states.iter().any(|state| state.inflight)).then_some(()))
-        })?;
+        });
+        if let Err(RknpuError::Timeout) = result {
+            for state in states.iter().filter(|state| state.inflight) {
+                let core = &self.base[state.core_idx];
+                warn!(
+                    "rknpu submit: core {} timed out, irq={:#x}, raw_irq={:#x}, mask={:#x}, \
+                     counter={}",
+                    state.core_idx,
+                    core.pc().interrupt_status.get(),
+                    core.pc().interrupt_raw_status.get(),
+                    state.current_int_mask,
+                    core.completed_tasks(&self.data),
+                );
+            }
+        }
+        result?;
+        if first_submit {
+            for state in &states {
+                info!(
+                    "rknpu submit: core {} completed {} tasks, counter={}",
+                    state.core_idx,
+                    state.completed,
+                    self.base[state.core_idx].completed_tasks(&self.data),
+                );
+            }
+        }
 
         args.task_counter = args.task_number;
         args.hw_elapse_time = (args.timeout / 2) as _;
