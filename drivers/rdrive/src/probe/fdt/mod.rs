@@ -794,27 +794,7 @@ fn clock_refs_from_node(
 }
 
 pub fn clock_refs(node: NodeType<'_>) -> Result<Vec<ClockRef>, OnProbeError> {
-    clock_refs_from_node(node, "clocks", Some("clock-names"), |phandle| {
-        let provider = system().get_by_phandle(phandle).ok_or_else(|| {
-            OnProbeError::other(format!(
-                "[{}] clock provider phandle {phandle:?} not found",
-                node.name()
-            ))
-        })?;
-        let cells = provider
-            .as_node()
-            .get_property("#clock-cells")
-            .and_then(|prop| prop.get_u32())
-            .ok_or_else(|| {
-                OnProbeError::other(format!(
-                    "[{}] clock provider {} has no #clock-cells",
-                    node.name(),
-                    provider.name()
-                ))
-            })?;
-
-        Ok((provider.name().to_string(), cells))
-    })
+    clock_refs_from_property(node, "clocks", Some("clock-names"))
 }
 
 pub fn reset_lines(node: NodeType<'_>) -> Result<Vec<ResetLine>, OnProbeError> {
@@ -824,6 +804,15 @@ pub fn reset_lines(node: NodeType<'_>) -> Result<Vec<ResetLine>, OnProbeError> {
 
 pub fn clock_lines(node: NodeType<'_>) -> Result<Vec<ClockLine>, OnProbeError> {
     let refs = clock_refs(node)?;
+    ClockLine::from_refs(node.name(), refs)
+}
+
+/// Resolves a device-tree clock list that uses a binding-specific property name.
+pub fn clock_lines_from_property(
+    node: NodeType<'_>,
+    property: &str,
+) -> Result<Vec<ClockLine>, OnProbeError> {
+    let refs = clock_refs_from_property(node, property, None)?;
     ClockLine::from_refs(node.name(), refs)
 }
 
@@ -1108,7 +1097,7 @@ fn apply_assigned_clocks_for_info(info: &FdtInfo<'_>) -> Result<(), OnProbeError
         return Ok(());
     }
 
-    let clocks = clock_refs_from_property(info, "assigned-clocks")?;
+    let clocks = clock_refs_from_property(node, "assigned-clocks", None)?;
     let rates = node
         .as_node()
         .get_property("assigned-clock-rates")
@@ -1157,14 +1146,15 @@ fn apply_assigned_clocks_for_info(info: &FdtInfo<'_>) -> Result<(), OnProbeError
 }
 
 fn clock_refs_from_property(
-    info: &FdtInfo<'_>,
-    property_name: &'static str,
+    node: NodeType<'_>,
+    property: &str,
+    names: Option<&str>,
 ) -> Result<Vec<ClockRef>, OnProbeError> {
-    clock_refs_from_node(info.node, property_name, None, |phandle| {
-        let provider = info.get_by_phandle(phandle).ok_or_else(|| {
+    clock_refs_from_node(node, property, names, |phandle| {
+        let provider = system().get_by_phandle(phandle).ok_or_else(|| {
             OnProbeError::other(format!(
-                "[{}] {property_name} provider phandle {phandle:?} not found",
-                info.node.name()
+                "[{}] {property} provider phandle {phandle:?} not found",
+                node.name()
             ))
         })?;
         let cells = provider
@@ -1173,8 +1163,8 @@ fn clock_refs_from_property(
             .and_then(|prop| prop.get_u32())
             .ok_or_else(|| {
                 OnProbeError::other(format!(
-                    "[{}] {property_name} provider {} has no #clock-cells",
-                    info.node.name(),
+                    "[{}] {property} provider {} has no #clock-cells",
+                    node.name(),
                     provider.name()
                 ))
             })?;

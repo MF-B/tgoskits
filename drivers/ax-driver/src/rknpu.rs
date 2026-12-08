@@ -145,12 +145,16 @@ fn probe(probe: ProbeFdt<'_>) -> Result<(), OnProbeError> {
             _ => None,
         })
         .ok_or_else(|| OnProbeError::other("unsupported Rockchip NPU compatible"))?;
-    match rknpu_type {
+    let resets = match rknpu_type {
         RknpuType::Rk3576 => prepare_rk3576(&info)?,
         RknpuType::Rk3588 => {
             prepare_resources(&info)?;
             configure_fixed_clock(&info)?;
+            info.reset_lines()?
         }
+    };
+    if resets.is_empty() {
+        return Err(OnProbeError::other("RKNPU node has no reset line"));
     }
     let config = RknpuConfig { rknpu_type };
     let regs = info.node.regs();
@@ -174,10 +178,6 @@ fn probe(probe: ProbeFdt<'_>) -> Result<(), OnProbeError> {
         crate::binding_resolver::dma_coherency_from_fdt(&info),
         dma_api::DmaConstraints::new(u32::MAX as u64),
     ));
-    let resets = info.reset_lines()?;
-    if resets.is_empty() {
-        return Err(OnProbeError::other("RKNPU node has no reset line"));
-    }
     let mut core = Rknpu::new(&base_regs, config, dma).map_err(|error| {
         OnProbeError::other(format!("failed to initialize {rknpu_type:?} NPU: {error}"))
     })?;
@@ -201,30 +201,39 @@ fn probe(probe: ProbeFdt<'_>) -> Result<(), OnProbeError> {
     Ok(())
 }
 
-fn prepare_rk3576(info: &FdtInfo<'_>) -> Result<(), OnProbeError> {
-    // The ROCK 4D firmware provides the boot-on NPU rail. Apply the DT's fixed
-    // DSU clock and enable the bus clocks before releasing the power domains.
-    let report = info.prepare_resources(
+fn prepare_rk3576(info: &FdtInfo<'_>) -> Result<Vec<ResetLine>, OnProbeError> {
+    // The firmware supplies the boot-on rail. Apply the DT's DSU clock and
+    // enable the bus clocks before releasing the power domains and resets.
+    info.prepare_resources(
         ResourcePrepareConfig::default()
             .with_assigned_clocks()
             .with_supply(NPU_SUPPLY)
-            .without_reset_deassert()
-            .with_named_clock_rate(NPU_CLOCK_NAME),
+            .without_clock_enable()
+            .without_reset_deassert(),
     )?;
+    let clocks = info.clock_lines()?;
+    for clock in &clocks {
+        clock.enable()?;
+    }
+    let clock = clocks
+        .iter()
+        .find(|clock| clock.name() == Some(NPU_CLOCK_NAME))
+        .ok_or_else(|| OnProbeError::other("RK3576 NPU firmware clock missing"))?;
+    let rate = clock.rate()?;
+    if rate == 0 {
+        return Err(OnProbeError::other("RK3576 NPU clock rate unavailable"));
+    }
     for domain in info.power_domain_lines()? {
         domain.power_on()?;
     }
-    for reset in info.reset_lines()? {
+    let resets = info.reset_lines()?;
+    for reset in &resets {
         reset.deassert()?;
     }
-    let rate = report
-        .clock_rate(NPU_CLOCK_NAME)
-        .filter(|rate| *rate != 0)
-        .ok_or_else(|| OnProbeError::other("RK3576 NPU clock rate unavailable"))?;
     info!("RK3576 NPU startup clock: {rate} Hz ({NPU_CLOCK_NAME})");
     #[cfg(target_arch = "aarch64")]
-    rock4d::configure_fixed_rate(info, rate)?;
-    Ok(())
+    rock4d::configure_fixed_rate(info.node, clock, rate)?;
+    Ok(resets)
 }
 
 /// Powers the NPU on before the first register access.

@@ -6,17 +6,24 @@ use log::{info, warn};
 use mmio_api::{MmioAddr, MmioRaw};
 use rdrive::probe::{
     OnProbeError,
-    fdt::{Fdt, FdtInfo, NodeType, Phandle, child_nodes, clock_lines, reset_lines},
+    fdt::{
+        ClockLine, Fdt, NodeType, Phandle, child_nodes, clock_lines, clock_lines_from_property,
+        reset_lines,
+    },
 };
 
-use super::{NPU_CLOCK_NAME, NPU_SUPPLY};
+use super::NPU_SUPPLY;
 use crate::soc::rockchip::polled_i2c::Rk3xI2c;
 
 const FIXED_HZ: u64 = 800_000_000;
 const BOOT_HZ: u64 = 198_000_000;
 const PCLK_NPUTOP_ROOT: u32 = 239;
 
-pub(super) fn configure_fixed_rate(info: &FdtInfo<'_>, boot_rate: u64) -> Result<(), OnProbeError> {
+pub(super) fn configure_fixed_rate(
+    npu: NodeType<'_>,
+    clock: &ClockLine,
+    boot_rate: u64,
+) -> Result<(), OnProbeError> {
     let fdt = rdrive::fdt_ref().ok_or_else(|| OnProbeError::other("ROCK 4D FDT unavailable"))?;
     if !fdt
         .get_by_path("/")
@@ -30,10 +37,7 @@ pub(super) fn configure_fixed_rate(info: &FdtInfo<'_>, boot_rate: u64) -> Result
              Hz"
         )));
     }
-    let clock = info
-        .find_clock_line_by_name(NPU_CLOCK_NAME)?
-        .ok_or_else(|| OnProbeError::other("ROCK 4D NPU firmware clock missing"))?;
-    let voltage = match prepare_working_point(fdt, info.node) {
+    let voltage = match prepare_working_point(fdt, npu) {
         Ok(voltage) => voltage,
         Err(error) => {
             warn!("ROCK 4D NPU retaining {boot_rate} Hz: {error}");
@@ -151,22 +155,12 @@ fn prepare_working_point(fdt: &Fdt, npu: NodeType<'_>) -> Result<u32, OnProbeErr
 }
 
 fn enable_read_margin_clock(table: NodeType<'_>) -> Result<(), OnProbeError> {
-    let mut cells = table
-        .as_node()
-        .get_property("rockchip,opp-clocks")
-        .ok_or_else(|| OnProbeError::other("NPU OPP clocks missing"))?
-        .get_u32_iter();
-    let phandle = core::iter::from_fn(|| Some((cells.next()?, cells.next()?)))
-        .find_map(|(phandle, id)| (id == PCLK_NPUTOP_ROOT).then_some(Phandle::from(phandle)))
-        .ok_or_else(|| OnProbeError::other("NPU OPP peripheral clock missing"))?;
-    let device = rdrive::fdt_phandle_to_device_id(phandle)
-        .ok_or_else(|| OnProbeError::other("NPU OPP clock provider missing"))?;
-    let clk = rdrive::get::<rdif_clk::Clk>(device)
-        .map_err(|error| OnProbeError::other(format!("NPU OPP clock provider: {error}")))?;
-    clk.lock()
-        .map_err(|error| OnProbeError::other(format!("NPU OPP clock lock: {error}")))?
-        .enable(rdif_clk::ClockId::from(PCLK_NPUTOP_ROOT as usize))
-        .map_err(|error| OnProbeError::other(format!("NPU OPP peripheral clock: {error:?}")))
+    let id = rdif_clk::ClockId::from(PCLK_NPUTOP_ROOT as usize);
+    clock_lines_from_property(table, "rockchip,opp-clocks")?
+        .into_iter()
+        .find(|clock| clock.id() == id)
+        .ok_or_else(|| OnProbeError::other("NPU OPP peripheral clock missing"))?
+        .enable()
 }
 
 fn set_rail_voltage(
@@ -182,13 +176,7 @@ fn set_rail_voltage(
     const STEP_UV: u32 = 6_250;
     const BASE_UV: u32 = 500_000;
 
-    if rail.name() != "DCDC_REG2"
-        || rail
-            .as_node()
-            .get_property("regulator-name")
-            .and_then(|prop| prop.as_str())
-            != Some("vdd_npu_s0")
-    {
+    if rail.name() != "DCDC_REG2" {
         return Err(OnProbeError::other(
             "ROCK 4D NPU supply is not the RK806 NPU buck",
         ));
@@ -197,10 +185,13 @@ fn set_rail_voltage(
     let maximum = maximum.min(property_u32(rail, "regulator-max-microvolt")?);
     let selector = target
         .checked_sub(BASE_UV)
-        .ok_or_else(|| OnProbeError::other("NPU target voltage below RK806 range"))?
-        .div_ceil(STEP_UV);
-    let nominal = BASE_UV + selector * STEP_UV;
-    if selector > 159 || !(minimum..=maximum).contains(&nominal) {
+        .map(|offset| offset.div_ceil(STEP_UV))
+        .filter(|&selector| selector <= 159)
+        .ok_or_else(|| OnProbeError::other("NPU target voltage outside RK806 selector range"))?
+        as u8;
+    let to_microvolts = |value: u8| BASE_UV + u32::from(value) * STEP_UV;
+    let nominal = to_microvolts(selector);
+    if !(minimum..=maximum).contains(&nominal) {
         return Err(OnProbeError::other(
             "NPU target voltage outside the validated RK806 range",
         ));
@@ -264,22 +255,23 @@ fn set_rail_voltage(
             "ROCK 4D NPU rail is off or controlled by RK806 DVS",
         ));
     }
-    let original = read(&mut i2c, RK806_BUCK2_ON_VSEL)?;
-    let before = BASE_UV + u32::from(original) * STEP_UV;
+    let before = to_microvolts(read(&mut i2c, RK806_BUCK2_ON_VSEL)?);
     if !(minimum..=maximum).contains(&before) {
         return Err(OnProbeError::other(format!(
             "ROCK 4D NPU boot rail {before} uV outside OPP limits"
         )));
     }
-    if original < selector as u8 {
-        i2c.write_regs(address, RK806_BUCK2_ON_VSEL, &[selector as u8])
+    let actual = if before < nominal {
+        i2c.write_regs(address, RK806_BUCK2_ON_VSEL, &[selector])
             .map_err(|error| {
                 OnProbeError::other(format!("ROCK 4D RK806 NPU voltage write: {error:?}"))
             })?;
         // Allow the boot rail to settle before programming SRAM timing or the clock.
         busy_wait(Duration::from_millis(2));
-    }
-    let actual = BASE_UV + u32::from(read(&mut i2c, RK806_BUCK2_ON_VSEL)?) * STEP_UV;
+        to_microvolts(read(&mut i2c, RK806_BUCK2_ON_VSEL)?)
+    } else {
+        before
+    };
     if !(nominal..=maximum).contains(&actual) {
         return Err(OnProbeError::other(format!(
             "ROCK 4D NPU rail readback mismatch: {actual} uV"

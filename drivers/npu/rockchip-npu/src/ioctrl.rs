@@ -144,7 +144,6 @@ struct CoreSubmitState {
     current_start: usize,
     current_number: usize,
     current_int_mask: u32,
-    completed: usize,
     inflight: bool,
 }
 
@@ -310,7 +309,6 @@ impl Rknpu {
                 current_start: 0,
                 current_number: 0,
                 current_int_mask: 0,
-                completed: 0,
                 inflight: false,
             });
         }
@@ -337,8 +335,7 @@ impl Rknpu {
             return Err(RknpuError::InvalidParameter);
         }
 
-        let first_submit = !LOGGED_SUBMIT_CORE_LAYOUT.swap(true, Ordering::Relaxed);
-        if first_submit {
+        if !LOGGED_SUBMIT_CORE_LAYOUT.swap(true, Ordering::Relaxed) {
             warn!(
                 "rknpu submit: core_mask={:#x} active_cores={} subcore_layout={:?}",
                 core_mask, use_core_num, states
@@ -385,16 +382,6 @@ impl Rknpu {
             }
         }
         result?;
-        if first_submit {
-            for state in &states {
-                info!(
-                    "rknpu submit: core {} completed {} tasks, counter={}",
-                    state.core_idx,
-                    state.completed,
-                    self.base[state.core_idx].completed_tasks(&self.data),
-                );
-            }
-        }
 
         args.task_counter = args.task_number;
         args.hw_elapse_time = (args.timeout / 2) as _;
@@ -534,7 +521,6 @@ impl Rknpu {
             .get_mut(last_task_index)
             .ok_or(RknpuError::InvalidParameter)?
             .int_status = int_status;
-        state.completed = state.completed.saturating_add(state.current_number);
 
         if state.task_iter < state.task_end {
             self.submit_next_chunk(state, args, tasks)?;
