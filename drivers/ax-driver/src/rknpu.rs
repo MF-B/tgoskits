@@ -19,6 +19,9 @@ use rockchip_npu::{Rknpu, RknpuConfig, RknpuType};
 
 use crate::mmio::iomap;
 
+#[cfg(target_arch = "aarch64")]
+mod rock4d;
+
 const NPU_CLOCK_NAME: &str = "clk_npu";
 // Highest RK3588 NPU OPP that needs no more than the firmware-provided 750 mV.
 const RK3588_NPU_FIXED_RATE_HZ: u64 = 800_000_000;
@@ -219,6 +222,8 @@ fn prepare_rk3576(info: &FdtInfo<'_>) -> Result<(), OnProbeError> {
         .filter(|rate| *rate != 0)
         .ok_or_else(|| OnProbeError::other("RK3576 NPU clock rate unavailable"))?;
     info!("RK3576 NPU startup clock: {rate} Hz ({NPU_CLOCK_NAME})");
+    #[cfg(target_arch = "aarch64")]
+    rock4d::configure_fixed_rate(info, rate)?;
     Ok(())
 }
 

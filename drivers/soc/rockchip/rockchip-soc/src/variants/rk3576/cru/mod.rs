@@ -13,6 +13,13 @@ const CLKSEL_CON_OFFSET: u32 = 0x0300;
 const CLKGATE_CON_OFFSET: u32 = 0x0800;
 const SOFTRST_CON_OFFSET: u32 = 0x0a00;
 
+const SECURE_NS_GATE_INDEX: u32 = 0x10000 / 4;
+const PCLK_I2C1: ClkId = ClkId::new(110);
+const CLK_I2C1: ClkId = ClkId::new(122);
+const PCLK_NPUTOP_ROOT: ClkId = ClkId::new(239);
+const PCLK_OTPC_NS: ClkId = ClkId::new(545);
+const CLK_OTPC_NS: ClkId = ClkId::new(548);
+
 const ACLK_RKNN0: ClkId = ClkId::new(235);
 const ACLK_RKNN1: ClkId = ClkId::new(236);
 const HCLK_RKNN_ROOT: ClkId = ClkId::new(237);
@@ -85,6 +92,11 @@ impl Cru {
 
     fn gate(id: ClkId) -> Option<(u32, u32)> {
         match id {
+            PCLK_I2C1 => Some((12, 1 << 0)),
+            CLK_I2C1 => Some((12, 1 << 12)),
+            PCLK_NPUTOP_ROOT => Some((31, 1 << 8)),
+            PCLK_OTPC_NS => Some((SECURE_NS_GATE_INDEX, 1 << 8)),
+            CLK_OTPC_NS => Some((SECURE_NS_GATE_INDEX, 1 << 9)),
             CCLK_SRC_SDMMC0 => Some((SDMMC_GATE_INDEX, CCLK_SDMMC_GATE)),
             HCLK_SDMMC0 => Some((SDMMC_GATE_INDEX, HCLK_SDMMC_GATE)),
             ACLK_RKNN0 => Some((28, 1 << 9)),
@@ -125,6 +137,10 @@ impl Cru {
     }
 
     fn clk_get_rate(&self, id: ClkId) -> ClockResult<u64> {
+        if id == CLK_I2C1 {
+            let mux = (self.read(clksel_con(57)) & 3) as usize;
+            return Ok([GPLL_HZ / 6, CPLL_HZ / 10, CPLL_HZ / 20, OSC_HZ][mux]);
+        }
         if id == CLK_RKNN_DSU0 {
             let value = self.read(clksel_con(RKNN_CLKSEL_INDEX));
             let selector = (value >> RKNN_DSU0_MUX_SHIFT) & 0x3;
