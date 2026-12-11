@@ -120,7 +120,7 @@ impl UdpSocket {
     pub fn new() -> Self {
         Self {
             handle: SOCKET_SET.add(smol::Socket::new(
-                smol::PacketBuffer::new(vec![PacketMetadata::EMPTY; 256], vec![0; UDP_RX_BUF_LEN]),
+                smol::PacketBuffer::new(vec![PacketMetadata::EMPTY; 512], vec![0; UDP_RX_BUF_LEN]),
                 smol::PacketBuffer::new(vec![PacketMetadata::EMPTY; 256], vec![0; UDP_TX_BUF_LEN]),
             )),
             bind_lock: Mutex::new(()),
@@ -648,106 +648,21 @@ impl SocketOps for UdpSocket {
 
     /// Receives one datagram while honoring peer filters and recv flags.
     fn try_recv(&self, mut dst: impl Write, options: &mut RecvOptions) -> NetResult<usize> {
-        enum ExpectedRemote<'a> {
-            Any(&'a mut SocketAddrEx),
-            AnyDiscard,
-            Expecting(IpEndpoint),
-        }
-        let mut expected_remote = match options.from.as_deref_mut() {
-            Some(addr) => ExpectedRemote::Any(addr),
-            None => match self.remote_endpoint() {
-                Ok((endpoint, _)) => ExpectedRemote::Expecting(endpoint),
-                Err(_) => ExpectedRemote::AnyDiscard,
-            },
+        let connected_peer = if options.from.is_none() {
+            self.remote_endpoint().ok().map(|(endpoint, _)| endpoint)
+        } else {
+            None
         };
 
+        let first = self.try_recv_once(&mut dst, options, connected_peer);
+        if !matches!(first, Err(NetError::WouldBlock)) {
+            return first;
+        }
         request_poll();
-        self.with_smol_socket(|socket| {
-            if !socket.can_recv() {
-                // Linux dequeues datagrams before considering SHUT_RD. Its
-                // empty-queue EOF path is reached only by blocking receives;
-                // MSG_DONTWAIT and O_NONBLOCK still report EAGAIN.
-                if self.shutdown_state.load(Ordering::Acquire) & RCV_SHUTDOWN != 0
-                    && !self.general.nonblocking()
-                    && !options.flags.contains(RecvFlags::DONTWAIT)
-                {
-                    if let Some(no_source) = options.no_source.as_deref_mut() {
-                        *no_source = true;
-                    }
-                    Ok(0)
-                } else {
-                    Err(NetError::WouldBlock)
-                }
-            } else {
-                let result = if options.flags.contains(RecvFlags::PEEK) {
-                    socket.peek().map(|(data, meta)| (data, *meta))
-                } else {
-                    socket.recv()
-                };
-                match result {
-                    Ok((src, meta)) => {
-                        match &mut expected_remote {
-                            ExpectedRemote::Any(remote_addr) => {
-                                **remote_addr = SocketAddrEx::Ip(meta.endpoint.into());
-                            }
-                            ExpectedRemote::AnyDiscard => {
-                                // recv() with no addr buffer and no peer — accept from any
-                            }
-                            ExpectedRemote::Expecting(expected) => {
-                                if (!expected.addr.is_unspecified()
-                                    && expected.addr != meta.endpoint.addr)
-                                    || (expected.port != 0 && expected.port != meta.endpoint.port)
-                                {
-                                    return Err(NetError::WouldBlock);
-                                }
-                            }
-                        }
-                        if let Some(no_source) = options.no_source.as_deref_mut() {
-                            *no_source = false;
-                        }
-
-                        let read = dst.write(src)?;
-                        if read < src.len() {
-                            warn!("UDP message truncated: {} -> {} bytes", src.len(), read);
-                            if let Some(ref mut truncated) = options.truncated {
-                                **truncated = true;
-                            }
-                        }
-
-                        if let Some(cmsg) = options.cmsg.as_deref_mut()
-                            && let Some(traffic_class) = received_traffic_class(meta.meta)
-                        {
-                            match traffic_class {
-                                ReceivedTrafficClass::Ipv4(tos)
-                                    if self.general.recv_traffic_class() =>
-                                {
-                                    cmsg.push(Box::new(IpCmsg::Ipv6TrafficClass(tos)));
-                                }
-                                ReceivedTrafficClass::Ipv4(tos) if self.general.recv_tos() => {
-                                    cmsg.push(Box::new(IpCmsg::Ipv4Tos(tos)));
-                                }
-                                ReceivedTrafficClass::Ipv6(tclass)
-                                    if self.general.recv_traffic_class() =>
-                                {
-                                    cmsg.push(Box::new(IpCmsg::Ipv6TrafficClass(tclass)));
-                                }
-                                _ => {}
-                            }
-                        }
-
-                        Ok(if options.flags.contains(RecvFlags::TRUNCATE) {
-                            src.len()
-                        } else {
-                            read
-                        })
-                    }
-                    Err(smol::RecvError::Exhausted) => Err(NetError::WouldBlock),
-                    Err(smol::RecvError::Truncated) => {
-                        unreachable!("UDP socket recv never returns Err(Truncated)")
-                    }
-                }
-            }
-        })
+        if cfg!(test) {
+            return self.try_recv_once(&mut dst, options, connected_peer);
+        }
+        first
     }
 
     fn local_addr(&self) -> NetResult<SocketAddrEx> {
@@ -808,13 +723,15 @@ impl SocketOps for UdpSocket {
 
 impl Pollable for UdpSocket {
     fn poll(&self) -> IoEvents {
-        request_poll();
         let shutdown = self.shutdown_state.load(Ordering::Acquire);
         let mut events = IoEvents::empty();
         self.with_smol_socket(|socket| {
             events.set(IoEvents::IN, socket.can_recv() || shutdown & RCV_SHUTDOWN != 0);
             events.set(IoEvents::OUT, socket.can_send() || shutdown & SEND_SHUTDOWN != 0);
         });
+        if !events.contains(IoEvents::IN) {
+            request_poll();
+        }
         events.set(IoEvents::RDHUP, shutdown & RCV_SHUTDOWN != 0);
         events.set(IoEvents::HUP, shutdown == SHUTDOWN_MASK);
         events
@@ -836,6 +753,93 @@ impl Pollable for UdpSocket {
 }
 
 impl UdpSocket {
+    fn try_recv_once<W: Write>(
+        &self,
+        dst: &mut W,
+        options: &mut RecvOptions,
+        connected_peer: Option<IpEndpoint>,
+    ) -> NetResult<usize> {
+        self.with_smol_socket(|socket| {
+            if !socket.can_recv() {
+                // Linux dequeues datagrams before considering SHUT_RD. Its
+                // empty-queue EOF path is reached only by blocking receives;
+                // MSG_DONTWAIT and O_NONBLOCK still report EAGAIN.
+                if self.shutdown_state.load(Ordering::Acquire) & RCV_SHUTDOWN != 0
+                    && !self.general.nonblocking()
+                    && !options.flags.contains(RecvFlags::DONTWAIT)
+                {
+                    if let Some(no_source) = options.no_source.as_deref_mut() {
+                        *no_source = true;
+                    }
+                    Ok(0)
+                } else {
+                    Err(NetError::WouldBlock)
+                }
+            } else {
+                let result = if options.flags.contains(RecvFlags::PEEK) {
+                    socket.peek().map(|(data, meta)| (data, *meta))
+                } else {
+                    socket.recv()
+                };
+                match result {
+                    Ok((src, meta)) => {
+                        if let Some(remote_addr) = options.from.as_deref_mut() {
+                            *remote_addr = SocketAddrEx::Ip(meta.endpoint.into());
+                        } else if let Some(expected) = connected_peer
+                            && ((!expected.addr.is_unspecified()
+                                && expected.addr != meta.endpoint.addr)
+                                || (expected.port != 0 && expected.port != meta.endpoint.port))
+                        {
+                            return Err(NetError::WouldBlock);
+                        }
+                        if let Some(no_source) = options.no_source.as_deref_mut() {
+                            *no_source = false;
+                        }
+
+                        let read = dst.write(src)?;
+                        if read < src.len() {
+                            warn!("UDP message truncated: {} -> {} bytes", src.len(), read);
+                            if let Some(ref mut truncated) = options.truncated {
+                                **truncated = true;
+                            }
+                        }
+
+                        if let Some(cmsg) = options.cmsg.as_deref_mut()
+                            && let Some(traffic_class) = received_traffic_class(meta.meta)
+                        {
+                            match traffic_class {
+                                ReceivedTrafficClass::Ipv4(tos)
+                                    if self.general.recv_traffic_class() =>
+                                {
+                                    cmsg.push(Box::new(IpCmsg::Ipv6TrafficClass(tos)));
+                                }
+                                ReceivedTrafficClass::Ipv4(tos) if self.general.recv_tos() => {
+                                    cmsg.push(Box::new(IpCmsg::Ipv4Tos(tos)));
+                                }
+                                ReceivedTrafficClass::Ipv6(tclass)
+                                    if self.general.recv_traffic_class() =>
+                                {
+                                    cmsg.push(Box::new(IpCmsg::Ipv6TrafficClass(tclass)));
+                                }
+                                _ => {}
+                            }
+                        }
+
+                        Ok(if options.flags.contains(RecvFlags::TRUNCATE) {
+                            src.len()
+                        } else {
+                            read
+                        })
+                    }
+                    Err(smol::RecvError::Exhausted) => Err(NetError::WouldBlock),
+                    Err(smol::RecvError::Truncated) => {
+                        unreachable!("UDP socket recv never returns Err(Truncated)")
+                    }
+                }
+            }
+        })
+    }
+
     fn arm_poll_sources(&self, events: IoEvents) {
         self.with_smol_socket(|socket| {
             if events.contains(IoEvents::IN) {

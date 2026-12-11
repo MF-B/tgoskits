@@ -10,5 +10,7 @@ pub mod intel;
 pub mod loongson_gmac;
 #[cfg(feature = "realtek-rtl8125")]
 pub mod realtek;
+#[cfg(feature = "rk-gmac")]
+pub mod rk_gmac;
 
 pub use binding::*;

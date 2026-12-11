@@ -45,6 +45,7 @@ nvme = ["block", "pci", "dep:nvme-driver"]
 fxmac = ["net", "dep:fxmac_rs"]
 intel-net = ["net", "pci", "dep:eth-intel"]
 realtek-rtl8125 = ["net", "pci", "dep:realtek-rtl8125"]
+rk-gmac = ["net", "rockchip-pm", "rockchip-soc", "dep:dwmac4"]
 aic8800-wifi = [
     "net",
     "dep:aic8800",
@@ -175,6 +176,7 @@ crab-usb = { workspace = true, optional = true }
 cqhci-host = { workspace = true, optional = true }
 cv181x-sdhci = { workspace = true, optional = true }
 dma-api.workspace = true
+dwmac4 = { workspace = true, optional = true }
 dwmmc-host = { workspace = true, optional = true }
 eth-intel = { workspace = true, optional = true }
 fdt-edit = { workspace = true }

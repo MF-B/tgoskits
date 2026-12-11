@@ -62,7 +62,7 @@ use crate::{
     rx_meta::packet_meta_for_rx_packet,
 };
 
-const DEVICE_RX_WORKER_BATCH: usize = 16;
+const DEVICE_RX_WORKER_BATCH: usize = 64;
 
 /// Per-interface cumulative RX/TX byte and packet counters.
 ///
@@ -2580,15 +2580,16 @@ mod tcp_frame_tests {
                     ));
                     if tcp.window_len() == 0 && self.zero_update.is_none() {
                         self.zero_update = Some((tcp.seq_number(), tcp.ack_number()));
-                    } else if tcp.window_len() > 0 && self.reopened_at.is_none() {
-                        if let Some(zero) = self.zero_update {
-                            assert_eq!(
-                                (tcp.seq_number(), tcp.ack_number()),
-                                zero,
-                                "immediate reopening must preserve the window-update SEQ/ACK"
-                            );
-                            self.reopened_at = Some(now);
-                        }
+                    } else if tcp.window_len() > 0
+                        && self.reopened_at.is_none()
+                        && let Some(zero) = self.zero_update
+                    {
+                        assert_eq!(
+                            (tcp.seq_number(), tcp.ack_number()),
+                            zero,
+                            "immediate reopening must preserve the window-update SEQ/ACK"
+                        );
+                        self.reopened_at = Some(now);
                     }
                 }
             }

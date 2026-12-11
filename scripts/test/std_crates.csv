@@ -40,6 +40,7 @@ cv181x-clock
 sdhci-host
 dwmmc-host
 nvme-driver
+dwmac4
 realtek-rtl8125
 rockchip-jpeg
 rockchip-npu
