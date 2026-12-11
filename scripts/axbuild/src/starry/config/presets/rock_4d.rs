@@ -16,6 +16,7 @@ pub(super) static ROCK_4D: StarryPreset = StarryPreset {
         &[
             "ax-driver/list-pci-devices",
             "ax-driver/realtek-rtl8125",
+            "ax-driver/rk-gmac",
             "ax-driver/rockchip-soc",
             "ax-driver/rockchip-dwc-xhci",
         ],

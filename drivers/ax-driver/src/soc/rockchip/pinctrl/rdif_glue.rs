@@ -194,7 +194,7 @@ fn rdif_bias_from_rockchip_pull(pull: Pull) -> Bias {
     }
 }
 
-pub(super) fn gpio_bank_index(node: &Node) -> Option<u32> {
+pub(crate) fn gpio_bank_index(node: &Node) -> Option<u32> {
     let pin_base = node
         .get_property("gpio-ranges")
         .and_then(|property| property.get_u32_iter().nth(2))?;

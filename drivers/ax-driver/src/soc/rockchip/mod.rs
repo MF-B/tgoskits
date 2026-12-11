@@ -22,7 +22,7 @@ mod cru;
 mod pm;
 
 #[cfg(feature = "rockchip-soc")]
-mod pinctrl;
+pub(crate) mod pinctrl;
 
 #[cfg(all(target_arch = "aarch64", any(feature = "rtc", feature = "rknpu")))]
 pub(crate) mod polled_i2c;

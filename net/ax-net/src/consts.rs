@@ -17,13 +17,13 @@ pub const STANDARD_MTU: usize = 1500;
 
 pub const TCP_RX_BUF_LEN: usize = 256 * 1024;
 pub const TCP_TX_BUF_LEN: usize = 256 * 1024;
-pub const UDP_RX_BUF_LEN: usize = 64 * 1024;
+pub const UDP_RX_BUF_LEN: usize = 256 * 1024;
 pub const UDP_TX_BUF_LEN: usize = 64 * 1024;
 pub const RAW_RX_BUF_LEN: usize = 64 * 1024;
 pub const RAW_TX_BUF_LEN: usize = 64 * 1024;
 pub const LISTEN_QUEUE_SIZE: usize = 512;
 
-pub const SOCKET_BUFFER_SIZE: usize = 64;
+pub const SOCKET_BUFFER_SIZE: usize = 128;
 
 /// Number of outbound packets that can be queued while waiting for ARP
 /// resolution of the next hop.
