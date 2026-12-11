@@ -404,7 +404,9 @@ fn usbdp_phy_id(fdt: &Fdt, phy: NodeType<'_>) -> Result<usize, OnProbeError> {
     if phy.name().contains("fed90000") {
         return Ok(1);
     }
-
+    if phy.name().contains("2b010000") {
+        return Ok(0);
+    }
     Err(OnProbeError::other(format!(
         "failed to resolve USBDP PHY id for {}",
         phy.path()
