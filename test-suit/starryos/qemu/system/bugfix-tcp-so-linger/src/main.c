@@ -1,10 +1,12 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -253,6 +255,121 @@ static void positive_linger(int listener, struct sockaddr_in *addr, int backpres
     CHECK(close(client) == 0);
 }
 
+static void zero_linger_backpressure(int listener, struct sockaddr_in *addr)
+{
+    int client = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(client >= 0);
+    CHECK(connect(client, (struct sockaddr *)addr, sizeof(*addr)) == 0);
+    int peer = accept(listener, NULL, NULL);
+    CHECK(peer >= 0);
+    set_linger(peer, 1, 0);
+    verify(peer, 1, 0);
+
+    // Fill the peer's send queue and the receive window without reading.
+    static char data[32768];
+    size_t queued = 0;
+    struct pollfd out = {.fd = peer, .events = POLLOUT};
+    for (;;) {
+        ssize_t n = send(peer, data, sizeof(data), MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (n > 0) {
+            queued += (size_t)n;
+            CHECK(queued < 32 * 1024 * 1024);
+            continue;
+        }
+        CHECK(n == -1 && errno == EAGAIN);
+        int ready = poll(&out, 1, 150);
+        CHECK(ready >= 0);
+        if (!ready)
+            break;
+    }
+    CHECK(queued > 0);
+    CHECK(syscall(SYS_close, peer) == 0);
+
+    // Resume reading: buffered bytes may be returned first, but the terminal
+    // result must be the reset queued by the zero-linger close.
+    size_t received = 0;
+    ssize_t n = 0;
+    int read_error = 0;
+    for (;;) {
+        struct pollfd in = {.fd = client, .events = POLLIN};
+        CHECK(poll(&in, 1, 3000) == 1);
+        n = recv(client, data, sizeof(data), 0);
+        if (n > 0) {
+            received += (size_t)n;
+            CHECK(received < 32 * 1024 * 1024);
+            continue;
+        }
+        if (n < 0)
+            read_error = errno;
+        break;
+    }
+    printf("PASS backpressure zero-linger: queued=%zu drained=%zu recv=%zd errno=%d\n",
+           queued, received, n, read_error);
+    CHECK(n == -1 && read_error == ECONNRESET);
+    CHECK(close(client) == 0);
+}
+
+static int tcp_state(int fd)
+{
+    struct tcp_info info;
+    socklen_t len = sizeof(info);
+    memset(&info, 0, sizeof(info));
+    CHECK(getsockopt(fd, IPPROTO_TCP, TCP_INFO, &info, &len) == 0);
+    CHECK(len >= sizeof(info.tcpi_state));
+    return info.tcpi_state;
+}
+
+static void normal_fin_buffered(int listener, struct sockaddr_in *addr)
+{
+    int client = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(client >= 0);
+    CHECK(connect(client, (struct sockaddr *)addr, sizeof(*addr)) == 0);
+    int peer = accept(listener, NULL, NULL);
+    CHECK(peer >= 0);
+    // The listener may still carry SO_LINGER from the earlier cases.
+    set_linger(peer, 0, 0);
+    verify(peer, 0, 0);
+    static const char payload[] = "final-data-before-normal-FIN";
+    const size_t payload_len = sizeof(payload) - 1;
+    CHECK(send(peer, payload, payload_len, MSG_NOSIGNAL) == (ssize_t)payload_len);
+    CHECK(syscall(SYS_close, peer) == 0);
+    // Wait for the peer's FIN to arrive without consuming the unread payload.
+    struct timespec pause = {.tv_sec = 0, .tv_nsec = 10 * 1000 * 1000};
+    for (int attempt = 0; attempt < 300; attempt++) {
+        if (tcp_state(client) == TCP_CLOSE_WAIT)
+            break;
+        CHECK(nanosleep(&pause, NULL) == 0);
+    }
+    CHECK(tcp_state(client) == TCP_CLOSE_WAIT);
+
+    struct pollfd p = {.fd = client, .events = POLLIN};
+    CHECK(poll(&p, 1, 3000) == 1);
+    CHECK(p.revents == POLLIN);
+
+    int error = -1;
+    socklen_t len = sizeof(error);
+    CHECK(getsockopt(client, SOL_SOCKET, SO_ERROR, &error, &len) == 0);
+    CHECK(error == 0);
+
+    char data[64];
+    size_t received = 0;
+    for (;;) {
+        ssize_t n = recv(client, data, sizeof(data), 0);
+        if (n > 0) {
+            CHECK(received + (size_t)n <= payload_len);
+            CHECK(memcmp(data, payload + received, (size_t)n) == 0);
+            received += (size_t)n;
+            continue;
+        }
+        CHECK(n == 0);
+        break;
+    }
+    CHECK(received == payload_len);
+    printf("PASS buffered data before FIN: state=TCP_CLOSE_WAIT poll=0x%x SO_ERROR=0 recv=%zu EOF\n",
+           p.revents, received);
+    CHECK(close(client) == 0);
+}
+
 int main(void)
 {
     int listener = socket(AF_INET, SOCK_STREAM, 0);
@@ -275,6 +392,8 @@ int main(void)
     queued_reset(listener, &addr, RECV_FIRST);
     queued_reset(listener, &addr, ERROR_FIRST);
     queued_reset(listener, &addr, SEND_FIRST);
+    zero_linger_backpressure(listener, &addr);
+    normal_fin_buffered(listener, &addr);
     CHECK(close(listener) == 0);
     puts("PASS TCP SO_LINGER");
     return 0;
