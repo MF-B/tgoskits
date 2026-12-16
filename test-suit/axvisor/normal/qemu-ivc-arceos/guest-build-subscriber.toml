@@ -1,0 +1,7 @@
+package = "arceos-ivc-subscriber"
+target = "aarch64-unknown-none-softfloat"
+freestanding = true
+features = ["arceos"]
+log = "Info"
+max_cpu_num = 1
+to_bin = true

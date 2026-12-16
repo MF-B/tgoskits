@@ -20,8 +20,9 @@ use crate::mmio::iomap;
 
 mod rdif_glue;
 
+use rdif_glue::ROCKCHIP_PIN_CONFIG_DRIVE_RAW;
 pub use rdif_glue::RockchipFdtPinctrlParser;
-use rdif_glue::{ROCKCHIP_PIN_CONFIG_DRIVE_RAW, gpio_bank_index};
+pub(crate) use rdif_glue::gpio_bank_index;
 
 const GPIO_BANK_COUNT: usize = 5;
 const GPIO_LINES_PER_BANK: u32 = 32;

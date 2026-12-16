@@ -115,8 +115,11 @@ impl EgressIpv4FragmentTos {
         }
         let fragment = match IpVersion::of_packet(packet) {
             Ok(IpVersion::Ipv4) => Ipv4Packet::new_checked(&*packet).ok().and_then(|ip| {
-                (ip.more_frags() || ip.frag_offset() != 0)
-                    .then_some((ip.get_key(), ip.frag_offset(), ip.more_frags()))
+                (ip.more_frags() || ip.frag_offset() != 0).then_some((
+                    ip.get_key(),
+                    ip.frag_offset(),
+                    ip.more_frags(),
+                ))
             }),
             _ => None,
         };
@@ -135,7 +138,7 @@ impl EgressIpv4FragmentTos {
         }
 
         apply_egress_ip_tos(packet);
-        if let Some((key, _, _)) = fragment {
+        if let Some((key, ..)) = fragment {
             self.current = Some((key, packet[1]));
         }
     }
@@ -172,36 +175,37 @@ pub(crate) fn apply_ip_tos(packet: &mut [u8], tos: u8) {
 }
 
 fn packet_egress_ip_tos(packet: &[u8]) -> u8 {
-    let (protocol, local_addr, remote_addr, payload, first_fragment) = match IpVersion::of_packet(packet) {
-        Ok(IpVersion::Ipv4) => {
-            let Ok(packet) = Ipv4Packet::new_checked(packet) else {
-                return 0;
-            };
-            if packet.frag_offset() != 0 {
-                return 0;
+    let (protocol, local_addr, remote_addr, payload, first_fragment) =
+        match IpVersion::of_packet(packet) {
+            Ok(IpVersion::Ipv4) => {
+                let Ok(packet) = Ipv4Packet::new_checked(packet) else {
+                    return 0;
+                };
+                if packet.frag_offset() != 0 {
+                    return 0;
+                }
+                (
+                    packet.next_header(),
+                    IpAddress::Ipv4(packet.src_addr()),
+                    IpAddress::Ipv4(packet.dst_addr()),
+                    packet.payload(),
+                    packet.more_frags(),
+                )
             }
-            (
-                packet.next_header(),
-                IpAddress::Ipv4(packet.src_addr()),
-                IpAddress::Ipv4(packet.dst_addr()),
-                packet.payload(),
-                packet.more_frags(),
-            )
-        }
-        Ok(IpVersion::Ipv6) => {
-            let Ok(packet) = Ipv6Packet::new_checked(packet) else {
-                return 0;
-            };
-            (
-                packet.next_header(),
-                IpAddress::Ipv6(packet.src_addr()),
-                IpAddress::Ipv6(packet.dst_addr()),
-                packet.payload(),
-                false,
-            )
-        }
-        Err(_) => return 0,
-    };
+            Ok(IpVersion::Ipv6) => {
+                let Ok(packet) = Ipv6Packet::new_checked(packet) else {
+                    return 0;
+                };
+                (
+                    packet.next_header(),
+                    IpAddress::Ipv6(packet.src_addr()),
+                    IpAddress::Ipv6(packet.dst_addr()),
+                    packet.payload(),
+                    false,
+                )
+            }
+            Err(_) => return 0,
+        };
 
     let (local_port, remote_port) = match protocol {
         IpProtocol::Tcp => {

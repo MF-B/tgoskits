@@ -44,9 +44,9 @@ const AX_DRIVER_FEATURE_PROFILES: &[PackageFeatureProfile] = &[
         features: &["host-test", "rk3588-cpufreq"],
     },
     PackageFeatureProfile {
-        name: "host-test+rockchip-sdhci",
+        name: "host-test+rockchip-sdhci+rk-gmac",
         no_default_features: false,
-        features: &["host-test", "rockchip-sdhci"],
+        features: &["host-test", "rockchip-sdhci", "rk-gmac"],
     },
 ];
 

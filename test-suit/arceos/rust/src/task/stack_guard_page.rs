@@ -2,7 +2,10 @@ use core::{arch::asm, hint::black_box, ptr};
 use std::{println, thread};
 
 use ax_std::os::arceos::{
-    api::task::{AxCpuMask, ax_set_current_affinity},
+    api::{
+        stdio::ax_console_flush,
+        task::{AxCpuMask, ax_set_current_affinity},
+    },
     modules::ax_hal::percpu::this_cpu_id,
 };
 
@@ -39,6 +42,9 @@ fn hit_guard_page(target_cpu: usize) {
 
     let sp = current_stack_pointer();
     println!("stack guard probe cpu={} sp={:#x}", this_cpu_id(), sp);
+    // The fault handler writes synchronously and can drop its diagnostic if
+    // the UART worker still owns the registers for the probe's output.
+    ax_console_flush().expect("failed to drain the stack guard probe output");
 
     let mut offset = WRITE_STRIDE;
     while offset <= SEARCH_BYTES {

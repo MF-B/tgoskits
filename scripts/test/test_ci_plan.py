@@ -1085,6 +1085,24 @@ command = "true"
         self.assert_selects_full_group(rows, "Starry")
         self.assertFalse(any(check_id.startswith("suite-") for check_id in rows))
 
+    def test_rock_4d_probe_pr_keeps_preflight_and_hosted_starry_checks(self) -> None:
+        path = Path("benchmarks/starry/rock-4d-validation/task10/bench100.patch")
+        with patch("ci_impact.changed_paths_since", return_value=[path]):
+            impact = ci_plan.analyze_pull_request(ci_plan.WORKSPACE_ROOT, "base")
+        self.assertFalse(impact.full)
+        plan = ci_plan.build_main_plan(ci_plan.PlanContext(
+            repository="MF-B/tgoskits", repository_owner="MF-B",
+            event_name="pull_request", head_repository="contributor/tgoskits",
+            impact=impact,
+        ))
+        self.assertTrue(plan["static_required"])
+        self.assertTrue(plan["starry_required"])
+        rows = main_test_rows(plan)
+        self.assertTrue(all(row["runs_on"] == ["ubuntu-latest"] for row in rows))
+        std = next(row for row in rows if row["id"] == "test-with-std")
+        self.assertIn("--since", std["command"])
+        self.assertIn(str(std["fetch_depth"]), {"0", "2"})
+
     def test_unmatched_known_os_input_falls_back_to_that_os(self) -> None:
         context = ci_plan.PlanContext(
             repository="rcore-os/tgoskits",
@@ -1371,6 +1389,27 @@ command = "true"
         )
         self.assertTrue(any(row["container_image"].startswith("ghcr.io/contributor/") for row in static_rows.values()))
         self.assertTrue(any(row["download_xtask_bin_artifact"] for row in test_rows.values()))
+
+    def test_rock4d_fork_uses_public_images_on_hosted_runners(self) -> None:
+        for event in ("push", "pull_request"):
+            with self.subTest(event=event):
+                plan = ci_plan.build_main_plan(ci_plan.PlanContext(
+                    repository="MF-B/tgoskits",
+                    repository_owner="MF-B",
+                    event_name=event,
+                    head_repository="contributor/tgoskits" if event == "pull_request" else "",
+                    base_ref="rk3576/integration",
+                ))
+                rows = plan["static_matrix"]["include"] + main_test_rows(plan)
+                self.assertTrue(all(row["runs_on"] == ["ubuntu-latest"] for row in rows))
+                self.assertEqual(
+                    {row["container_image"] for row in rows if row["container_image"]},
+                    {
+                        "ghcr.io/rcore-os/tgoskits-container:latest",
+                        "ghcr.io/rcore-os/tgoskits-container-axvisor-lvz:latest",
+                    },
+                )
+        self.assertEqual(ci_plan._container_image("host", "MF-B/tgoskits"), "")
 
     def test_fork_pull_request_keeps_only_secret_free_board_runners(self) -> None:
         context = ci_plan.PlanContext(

@@ -225,6 +225,7 @@ impl-weak-traits = { version = "0.3", path = "components/crate_interface/test_cr
 arm-gic-driver = { version = "0.18.1", path = "drivers/intc/arm-gic-driver" }
 loongarch-intc-driver = { version = "0.1", path = "drivers/intc/loongarch-intc-driver" }
 x86-apic-driver = { version = "0.2", path = "drivers/intc/x86-apic-driver" }
+dwmac4 = { version = "0.1", path = "drivers/net/dwmac4" }
 eth-intel = { version = "0.2", path = "drivers/net/eth-intel" }
 riscv_vplic = { version = "0.5", path = "virtualization/riscv_vplic" }
 nvme-driver = { version = "0.8", path = "drivers/blk/nvme-driver" }

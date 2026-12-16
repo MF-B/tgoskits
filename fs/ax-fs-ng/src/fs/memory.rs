@@ -131,6 +131,9 @@ impl Drop for MemoryFs {
 }
 
 impl MemoryFs {
+    /// Linux tmpfs root permissions for shared temporary directories.
+    pub const TMPFS_ROOT_MODE: NodePermission = NodePermission::from_bits_truncate(0o1777);
+
     /// Creates a new empty memory filesystem.
     #[allow(clippy::new_ret_no_self)]
     pub fn new() -> Filesystem {
@@ -148,7 +151,12 @@ impl MemoryFs {
 
     /// Creates an empty ramfs instance with the Linux-visible ramfs identity.
     pub fn new_ramfs() -> Filesystem {
-        let (fs, handle) = Self::new_named_with_handle("ramfs", RAMFS_MAGIC, None);
+        let (fs, handle) = Self::new_named_with_handle(
+            "ramfs",
+            RAMFS_MAGIC,
+            None,
+            NodePermission::from_bits_truncate(0o755),
+        );
         drop(handle);
         fs
     }
@@ -160,13 +168,19 @@ impl MemoryFs {
     }
 
     fn new_with_handle_and_limit(size_limit: Option<u64>) -> (Filesystem, Arc<Self>) {
-        Self::new_named_with_handle("tmpfs", TMPFS_MAGIC, size_limit)
+        Self::new_named_with_handle("tmpfs", TMPFS_MAGIC, size_limit, Self::TMPFS_ROOT_MODE)
+    }
+
+    /// Sets the initial tmpfs mode before a read-only or restricted mount is visible.
+    pub fn new_tmpfs(root_mode: NodePermission, size_limit: Option<u64>) -> Filesystem {
+        Self::new_named_with_handle("tmpfs", TMPFS_MAGIC, size_limit, root_mode).0
     }
 
     fn new_named_with_handle(
         name: &'static str,
         fs_type: u32,
         size_limit: Option<u64>,
+        root_mode: NodePermission,
     ) -> (Filesystem, Arc<Self>) {
         let handle = Arc::new_cyclic(|this| Self {
             self_ref: this.clone(),
@@ -178,15 +192,7 @@ impl MemoryFs {
             root: RawSpinLock::new(None),
             mount_lease: RawSpinLock::new(Weak::new()),
         });
-        let root_ino = Inode::new(
-            &handle,
-            None,
-            NodeType::Directory,
-            NodePermission::from_bits_truncate(0o755),
-            0,
-            0,
-            0,
-        );
+        let root_ino = Inode::new(&handle, None, NodeType::Directory, root_mode, 0, 0, 0);
         let root = DirEntry::new_dir(
             |this| DirNode::new(MemoryNode::new(handle.clone(), root_ino, Some(this))),
             Reference::root(),

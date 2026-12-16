@@ -24,6 +24,8 @@
 //!     AF_NETLINK broadcast and is not implemented here).
 //!   - ALSA `sound/` subsystem (separate submission).
 
+mod thermal;
+
 use alloc::{
     borrow::{Cow, ToOwned},
     boxed::Box,
@@ -221,8 +223,12 @@ struct ClassDir {
 
 impl SimpleDirOps for ClassDir {
     fn child_names<'a>(&'a self) -> Box<dyn Iterator<Item = Cow<'a, str>> + 'a> {
-                let names: &'static [&'static str] = &["drm", "graphics", "input", "pwm"];
-        Box::new(names.iter().copied().map(Cow::Borrowed))
+        Box::new(
+            ["drm", "graphics", "input", "pwm"]
+                .into_iter()
+                .chain(thermal::subsystem())
+                .map(Cow::Borrowed),
+        )
     }
 
     fn lookup_child(&self, name: &str) -> VfsResult<NodeOpsMux> {
@@ -237,7 +243,8 @@ impl SimpleDirOps for ClassDir {
                 SimpleDir::new_maker(fs.clone(), Arc::new(ClassSubsystemDir::new(fs, "graphics", names)))
             }
             "input" => SimpleDir::new_maker(fs.clone(), Arc::new(InputClassDir { fs })),
-                        "pwm" => crate::pseudofs::dev::pwm::pwm_class_dir_maker(fs),
+            "pwm" => crate::pseudofs::dev::pwm::pwm_class_dir_maker(fs),
+            "thermal" if thermal::subsystem().is_some() => thermal::class_dir(fs),
             _ => return Err(VfsError::NotFound),
         }))
     }
@@ -911,7 +918,12 @@ struct VirtualDir {
 
 impl SimpleDirOps for VirtualDir {
     fn child_names<'a>(&'a self) -> Box<dyn Iterator<Item = Cow<'a, str>> + 'a> {
-        Box::new(["drm", "graphics", "input"].into_iter().map(Cow::Borrowed))
+        Box::new(
+            ["drm", "graphics", "input"]
+                .into_iter()
+                .chain(thermal::subsystem())
+                .map(Cow::Borrowed),
+        )
     }
 
     fn lookup_child(&self, name: &str) -> VfsResult<NodeOpsMux> {
@@ -940,6 +952,7 @@ impl SimpleDirOps for VirtualDir {
                 )
             }
             "input" => SimpleDir::new_maker(fs.clone(), Arc::new(InputDevicesDir { fs })),
+            "thermal" if thermal::subsystem().is_some() => thermal::virtual_dir(fs),
             _ => return Err(VfsError::NotFound),
         }))
     }

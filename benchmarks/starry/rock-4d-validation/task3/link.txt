@@ -1,0 +1,8 @@
+1797309573.737 before r4dds            UNKNOWN        02:80:00:00:00:29 <BROADCAST,MULTICAST,UP,LOWER_UP>
+r4ddsclient   8898        running     /export/task3-r31   2026-12-15T04:39:27.192299386Z   root
+1797309573.861 down r4dds            DOWN           02:80:00:00:00:29 <BROADCAST,MULTICAST>
+r4ddsclient   8898        running     /export/task3-r31   2026-12-15T04:39:27.192299386Z   root
+1797309584.644 up r4dds            UNKNOWN        02:80:00:00:00:29 <BROADCAST,MULTICAST,UP,LOWER_UP>
+r4ddsclient   8898        running     /export/task3-r31   2026-12-15T04:39:27.192299386Z   root
+1797309591.113 recovered r4dds            UNKNOWN        02:80:00:00:00:29 <BROADCAST,MULTICAST,UP,LOWER_UP>
+r4ddsclient   8898        running     /export/task3-r31   2026-12-15T04:39:27.192299386Z   root

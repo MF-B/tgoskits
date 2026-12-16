@@ -1,0 +1,13 @@
+A host auto init_ms 2166 ready_wait_ms 2.24 success 3 calls 3 board_pid 44
+B host bound init_ms 2021 ready_wait_ms 2.21 success 3 calls 3 board_pid 82
+C host peers init_ms 2164 ready_wait_ms 2.09 success 3 calls 3 board_pid 113
+D macvlan peers init_ms 2321 ready_wait_ms 2.31 success 3 calls 3 board_pid 144
+E macvlan bound init_ms 2150 ready_wait_ms 2.14 success 3 calls 3 board_pid 175
+F macvlan auto init_ms 2116 ready_wait_ms 2.2 success 3 calls 3 board_pid 206
+G macvlan autopeer init_ms 2177 ready_wait_ms 2.2 success 3 calls 3 board_pid 236
+H host autopeer init_ms 2172 ready_wait_ms 2.14 success 3 calls 3 board_pid 266
+MATRIX_MATCHED
+cold1 host peers init_ms 2372 ready_wait_ms 2.12 success 3 calls 3 board_pid 8
+cold2 host peers init_ms 2446 ready_wait_ms 2.19 success 158 calls 158 board_pid 8
+recovery host peers init_ms 2143 ready_wait_ms 2.1 success 31 calls 34 board_pid 296
+RECOVERED 3 28 next_response_s 1.943 down_s 1797309573.861 up_s 1797309584.644 offline_s 10.783 timeouts 3 pending_at_up 1

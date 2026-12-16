@@ -1,0 +1,5 @@
+# Keep the IVC protocol and its two test guests at the same revision.
+arceos_build_configs = [
+    "guest-build-publisher.toml",
+    "guest-build-subscriber.toml",
+]

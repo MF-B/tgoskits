@@ -714,8 +714,60 @@ cleanup:
     rmdir(mount_a);
 }
 
+/* Test the actual boot mount, without a privileged chmod or remount. */
+static int shm_user_step(uid_t uid, const char *own, const char *peer, int create)
+{
+    pid_t child = fork();
+    if (child < 0)
+        return -1;
+    if (!child) {
+        if (setgroups(0, NULL) || setgid(uid) || setuid(uid))
+            _exit(1);
+        if (create) {
+            int fd = syscall(SYS_openat, AT_FDCWD, own,
+                             O_CREAT | O_EXCL | O_RDWR, 0600);
+            if (fd < 0)
+                _exit(2);
+            if (write(fd, "x", 1) != 1 || close(fd))
+                _exit(3);
+        }
+        if (peer && (syscall(SYS_unlinkat, AT_FDCWD, peer, 0) != -1 || errno != EPERM))
+            _exit(4);
+        if (!create && syscall(SYS_unlinkat, AT_FDCWD, own, 0))
+            _exit(5);
+        _exit(0);
+    }
+    int status;
+    return waitpid(child, &status, 0) == child && WIFEXITED(status)
+               ? WEXITSTATUS(status) : -1;
+}
+
+static void check_boot_shm(void)
+{
+    char a[96], b[96];
+    struct stat st;
+    snprintf(a, sizeof(a), "/dev/shm/dir-perm-%ld-a", (long)getpid());
+    snprintf(b, sizeof(b), "/dev/shm/dir-perm-%ld-b", (long)getpid());
+    check(!stat("/dev/shm", &st) && (st.st_mode & 07777) == 01777,
+          "boot tmpfs is sticky and writable");
+    int first = shm_user_step(65534, a, NULL, 1);
+    check(first == 0, "first user creates a shared memory segment");
+    if (first)
+        return;
+    int second = shm_user_step(405, b, a, 1);
+    check(second == 0, "second user creates a segment and cannot remove the first");
+    if (!second) {
+        check(!shm_user_step(65534, a, b, 0), "first user can only unlink its own segment");
+        check(!shm_user_step(405, b, NULL, 0), "second user unlinks its own segment");
+    }
+    unlink(a);
+    if (!second || second >= 3)
+        unlink(b);
+}
+
 int main(void)
 {
+    check_boot_shm();
     cleanup_dirfd_tree();
     remove_if_present(base);
     check(mkdir(base, 0755) == 0, "create test root");

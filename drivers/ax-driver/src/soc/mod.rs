@@ -24,7 +24,7 @@ mod starfive;
 #[cfg(feature = "rk3588-cpufreq-thermal-test")]
 pub use rockchip::cpufreq::set_test_cpu_temperature_mc;
 #[cfg(feature = "rockchip-soc")]
-pub use rockchip::{RockchipFdtPinctrlParser, RockchipPinCtrl};
+pub use rockchip::{RockchipFdtPinctrlParser, RockchipPinCtrl, thermal};
 
 #[cfg(not(feature = "rockchip-soc"))]
 pub struct RockchipPinCtrl;

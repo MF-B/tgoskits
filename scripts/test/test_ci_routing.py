@@ -101,6 +101,12 @@ class ReleasePrerequisiteTests(unittest.TestCase):
 
 
 class RunnerTrustTests(unittest.TestCase):
+    def test_container_git_trust_is_limited_to_the_checkout(self) -> None:
+        workflow = REUSABLE_CHECK_MATRIX.read_text(encoding="utf-8")
+        step = named_step_block(mapping_block(workflow, "run", 2), "Preflight container")
+        self.assertIn('git config --global --add safe.directory "$GITHUB_WORKSPACE"', step)
+        self.assertNotIn('safe.directory "*"', workflow)
+
     def test_public_job_images_do_not_require_registry_login(self) -> None:
         workflow = REUSABLE_CHECK_MATRIX.read_text(encoding="utf-8")
         job = mapping_block(workflow, "run", 2)
@@ -134,6 +140,17 @@ class RunnerTrustTests(unittest.TestCase):
         job = mapping_block(workflow, "plan_ci", 2)
         condition = mapping_block(job.replace("if: >-", "if:"), "if", 4)
         self.assertIn("github.event_name == 'pull_request'", condition)
+
+    def test_rerun_label_preserves_default_pr_events(self) -> None:
+        workflow = CI_WORKFLOW.read_text(encoding="utf-8")
+        pull_request = mapping_block(mapping_block(workflow, "on", 0), "pull_request", 2)
+        self.assertIn("types: [opened, synchronize, reopened, labeled]", pull_request)
+        job = mapping_block(workflow, "plan_ci", 2)
+        condition = mapping_block(job.replace("if: >-", "if:"), "if", 4)
+        self.assertIn(
+            "(github.event.action != 'labeled' || github.event.label.name == 'ci:rerun')",
+            condition,
+        )
 
     def test_fork_pr_matrix_allows_only_upstream_secret_free_board_opt_in(self) -> None:
         workflow = REUSABLE_CHECK_MATRIX.read_text(encoding="utf-8")
@@ -171,6 +188,13 @@ class RunnerTrustTests(unittest.TestCase):
 
 
 class PlannerContractTests(unittest.TestCase):
+    def test_incremental_checks_diff_the_actual_merge_parent(self) -> None:
+        job = mapping_block(CI_WORKFLOW.read_text(encoding="utf-8"), "plan_ci", 2)
+        self.assertIn("fetch-depth: 2", named_step_block(job, "Checkout code"))
+        step = named_step_block(job, "Resolve incremental base revision")
+        self.assertIn("git rev-parse --verify --quiet HEAD^2", step)
+        self.assertIn('since_ref="$(git rev-parse HEAD^1)"', step)
+
     def test_plan_inputs_are_bound_to_action_forwarding(self) -> None:
         workflow = CI_WORKFLOW.read_text(encoding="utf-8")
         plan_job = mapping_block(workflow, "plan_ci", 2)

@@ -75,7 +75,7 @@ pub struct MountAttr {
     userns_fd: u64,
 }
 
-fn parse_devpts_mode(value: &str) -> StarryResult<NodePermission> {
+fn parse_mount_mode(value: &str) -> StarryResult<NodePermission> {
     let mode = u16::from_str_radix(value, 8).map_err(|_| StarryError::InvalidInput)?;
     NodePermission::from_bits(mode).ok_or(StarryError::InvalidInput)
 }
@@ -105,11 +105,11 @@ fn parse_devpts_options(
         }
         let (key, value) = item.split_once('=').ok_or(StarryError::InvalidInput)?;
         match key {
-            "mode" => options.slave_mode = parse_devpts_mode(value)?,
+            "mode" => options.slave_mode = parse_mount_mode(value)?,
             "gid" => {
                 options.slave_gid = value.parse().map_err(|_| StarryError::InvalidInput)?;
             }
-            "ptmxmode" => options.ptmx_mode = parse_devpts_mode(value)?,
+            "ptmxmode" => options.ptmx_mode = parse_mount_mode(value)?,
             _ => return Err(StarryError::InvalidInput),
         }
     }
@@ -223,12 +223,18 @@ struct MountContext {
 
 impl MountContext {
     fn new(kind: MountContextKind) -> Self {
+        let default_root_mode = match kind {
+            MountContextKind::Tmpfs => MemoryFs::TMPFS_ROOT_MODE,
+            MountContextKind::Ramfs | MountContextKind::DevPts => {
+                NodePermission::from_bits_truncate(0o755)
+            }
+        };
         Self {
             kind,
             state: Mutex::new(MountContextState {
                 filesystem: None,
                 source: None,
-                root_mode: NodePermission::from_bits_truncate(0o755),
+                root_mode: default_root_mode,
                 devpts_options: DevPtsOptions::mounted(),
                 tmpfs_size_limit: None,
                 unsupported_tmpfs_limits: false,
@@ -260,6 +266,33 @@ impl Pollable for MountContext {
         _events: IoEvents,
     ) {
     }
+}
+
+fn parse_tmpfs_mount_options(
+    current: &crate::task::UserTaskRef,
+    data: *const c_void,
+) -> StarryResult<(NodePermission, Option<u64>)> {
+    let mut mode = MemoryFs::TMPFS_ROOT_MODE;
+    let mut size_limit = None;
+    if data.is_null() {
+        return Ok((mode, size_limit));
+    }
+
+    for item in vm_load_string(current, data.cast())?.split(',') {
+        if item.is_empty() {
+            continue;
+        }
+        let (key, value) = item.split_once('=').ok_or(StarryError::InvalidInput)?;
+        match key {
+            "mode" => mode = parse_mount_mode(value)?,
+            "size" if !value.is_empty() => size_limit = Some(parse_tmpfs_size(value)?),
+            "uid" | "gid" | "nr_inodes" | "nr_blocks" => {
+                return Err(StarryError::OperationNotSupported);
+            }
+            _ => return Err(StarryError::InvalidInput),
+        }
+    }
+    Ok((mode, size_limit))
 }
 
 fn parse_tmpfs_size(value: &str) -> StarryResult<u64> {
@@ -360,17 +393,17 @@ pub fn sys_fsconfig(
                     state.unsupported_tmpfs_limits = true;
                 }
                 (MountContextKind::Tmpfs | MountContextKind::Ramfs, "mode") => {
-                    state.root_mode = parse_devpts_mode(&value)?;
+                    state.root_mode = parse_mount_mode(&value)?;
                 }
                 (MountContextKind::DevPts, "mode") => {
-                    state.devpts_options.slave_mode = parse_devpts_mode(&value)?;
+                    state.devpts_options.slave_mode = parse_mount_mode(&value)?;
                 }
                 (MountContextKind::DevPts, "gid") => {
                     state.devpts_options.slave_gid =
                         value.parse().map_err(|_| StarryError::InvalidInput)?;
                 }
                 (MountContextKind::DevPts, "ptmxmode") => {
-                    state.devpts_options.ptmx_mode = parse_devpts_mode(&value)?;
+                    state.devpts_options.ptmx_mode = parse_mount_mode(&value)?;
                 }
                 _ => return Err(StarryError::InvalidInput),
             }
@@ -721,13 +754,19 @@ pub fn sys_mount(
             mp.set_mount_flags((flags & MOUNT_OPTION_FLAGS) as u32);
         }
         "sysfs" | "devtmpfs" | "tmpfs" => {
-            let fs = MemoryFs::new();
+            let (mode, limit) = if fs_type == "tmpfs" {
+                parse_tmpfs_mount_options(current, data)?
+            } else {
+                // The pseudo filesystems share the backing store, not the public tmpfs mode.
+                (NodePermission::from_bits_truncate(0o755), None)
+            };
+            let fs = MemoryFs::new_tmpfs(mode, limit);
             let target = ax_fs_ng::vfs::current_fs_context().lock().resolve(target)?;
             if flags & MS_RDONLY != 0 {
                 fs.set_readonly(true);
             }
             let mp = target.mount_with_source(&fs, mount_source(&source))?;
-            if (flags & MS_RDONLY) != 0 {
+            if flags & MS_RDONLY != 0 {
                 mp.set_readonly(true);
             }
             mp.set_mount_flags((flags & MOUNT_OPTION_FLAGS) as u32);

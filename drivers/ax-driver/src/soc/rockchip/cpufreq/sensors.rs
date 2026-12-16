@@ -29,7 +29,7 @@ use core::{
 use log::{info, warn};
 use rdrive::{probe::OnProbeError, register::FdtInfo};
 
-use crate::{mmio::iomap, register::ProbeFdt};
+use crate::{mmio::iomap, register::ProbeFdt, soc::rockchip::thermal::code_to_millidegrees};
 
 const OTP_SIZE: usize = 0x400;
 const TSADC_SIZE: usize = 0x400;
@@ -58,7 +58,6 @@ const TSADC_INT_DEBOUNCE: usize = 0x14c;
 const TSADC_SHUT_DEBOUNCE: usize = 0x150;
 const TSADC_AUTO_PERIOD: usize = 0x154;
 const TSADC_AUTO_PERIOD_HT: usize = 0x158;
-const TSADC_CODE_MASK: u32 = 0x1ff;
 const TSADC_RATE_HZ: u64 = 2_000_000;
 // Linear interpolation of the BSP RK3588 table maps 120 C to ADC code 389.
 const TSADC_SHUT_CODE: u32 = 389;
@@ -466,25 +465,6 @@ fn read_otp_word(otp: NonNull<u8>, word_offset: usize) -> Result<u32, SensorErro
         axklib::time::busy_wait(Duration::from_micros(1));
     }
     Err(SensorError::Timeout)
-}
-
-fn code_to_millidegrees(code: u32) -> Option<i32> {
-    // RK3588 table from the local Orange Pi BSP rockchip_thermal.c. Reject
-    // sentinel values, including values outside the characterized -40..125 C.
-    const POINTS: [(u32, i32); 4] = [(215, -40_000), (285, 25_000), (350, 85_000), (395, 125_000)];
-    let code = code & TSADC_CODE_MASK;
-    for pair in POINTS.windows(2) {
-        let (low_code, low_temp) = pair[0];
-        let (high_code, high_temp) = pair[1];
-        if (low_code..=high_code).contains(&code) {
-            return Some(
-                low_temp
-                    + ((code - low_code) as i32 * (high_temp - low_temp))
-                        / (high_code - low_code) as i32,
-            );
-        }
-    }
-    None
 }
 
 fn read32(base: NonNull<u8>, offset: usize) -> u32 {

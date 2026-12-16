@@ -10,6 +10,8 @@ on:
       - "**/docs/**"
       - "**/doc/**"
   pull_request:
+    # Adding ci:rerun tests the current merge ref after a base branch fix.
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - ".cargo/**"
       - "container/**"
@@ -74,7 +76,8 @@ jobs:
     if: >-
       github.event_name == 'push' ||
       github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'pull_request'
+      (github.event_name == 'pull_request' &&
+       (github.event.action != 'labeled' || github.event.label.name == 'ci:rerun'))
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -342,8 +345,12 @@ jobs:
           }
 
           if [ "$EVENT_NAME" = "pull_request" ]; then
+            # The event may name an older base. Compare the checked-out PR
+            # merge against its actual first parent, available at depth two.
             since_ref="$PR_BASE_SHA"
-            if ! git rev-parse --verify "${since_ref}^{commit}" >/dev/null 2>&1; then
+            if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+              since_ref="$(git rev-parse HEAD^1)"
+            elif ! git rev-parse --verify "${since_ref}^{commit}" >/dev/null 2>&1; then
               git fetch --no-tags --depth=1 origin "$since_ref" >/dev/null 2>&1 || true
             fi
           elif [ "$EVENT_NAME" = "push" ] && ! is_empty_or_zero_sha "$PUSH_BEFORE_SHA"; then

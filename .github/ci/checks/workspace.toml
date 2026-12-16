@@ -15,6 +15,7 @@ cargo xtask clippy --since "$SINCE_REF"
 [[check]]
 id = "test-with-std"
 name = "std tests"
+fetch_depth = "2"
 timeout_minutes = 60
 # Keep host prerequisites and trailing commands identical in both fields;
 # only the cargo xtask test invocation differs by the incremental entry point.

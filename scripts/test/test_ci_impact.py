@@ -176,6 +176,17 @@ class CiImpactTests(unittest.TestCase):
             ("arceos:aarch64", "arceos:x86_64"),
         )
 
+    def test_explicit_axtest_triples_override_linux_doc_targets(self) -> None:
+        package = next(p for p in self.packages if p["name"] == "ktest-only")
+        package["metadata"] = {
+            "docs": {"rs": {"targets": ["aarch64-unknown-linux-musl"]}},
+            "axtest": {"target_triples": [ci_impact.ARCH_TARGETS["aarch64"]]},
+        }
+        self.assertEqual(ci_impact._package_axtest_arches(package), {"aarch64"})
+        package["metadata"]["axtest"]["target_triples"] = [1]
+        with self.assertRaises(ci_impact.ImpactError):
+            ci_impact._package_axtest_arches(package)
+
     def test_markdown_and_apps_do_not_expand_runtime_impact(self) -> None:
         impact = ci_impact.analyze_changed_paths(
             self.workspace_root,
@@ -252,6 +263,24 @@ class CiImpactTests(unittest.TestCase):
             impact.ignored_apps,
         )
         self.assertEqual(impact.input_selections, (selection,))
+
+    def test_manual_rock_4d_probes_preserve_other_suite_and_package_inputs(self) -> None:
+        suite = Path("benchmarks/starry/rock-4d-validation-other/case.toml")
+        impact = ci_impact.analyze_changed_paths(
+            self.workspace_root,
+            [
+                Path("benchmarks/starry/rock-4d-validation/task6/build.sh"),
+                Path("benchmarks/starry/rock-4d-vdpu383/bench.h"),
+                Path("benchmarks/starry/rock-4d-tennis-follow/main.c"),
+                Path("components/shared/src/lib.rs"),
+                suite,
+            ],
+            self.metadata_by_arch,
+        )
+        self.assertFalse(impact.full)
+        self.assertEqual(impact.input_selections, ("starry:board:rock-4d",))
+        self.assertEqual(impact.changed_packages, ("shared",))
+        self.assertEqual(impact.test_suite_paths, (suite.as_posix(),))
 
     def test_os_specific_config_without_arch_hint_selects_all_os_arches(self) -> None:
         impact = ci_impact.analyze_changed_paths(

@@ -272,13 +272,21 @@ impl UdpSocket {
         };
         let interface_id = match selected {
             Some(interface_id) => interface_id,
-            None => get_control().select_route(&IpAddress::Ipv4(group))?.interface_id,
+            None => {
+                get_control()
+                    .select_route(&IpAddress::Ipv4(group))?
+                    .interface_id
+            }
         };
         if binding.bound_if.is_some_and(|bound| bound != interface_id) {
             return Err(NetError::InvalidInput);
         }
         let interface = interface_by_id(interface_id).ok_or(NetError::NoSuchDevice)?;
-        let source = interface.ipv4.ok_or(NetError::NoSuchDeviceOrAddress)?.address.address();
+        let source = interface
+            .ipv4
+            .ok_or(NetError::NoSuchDeviceOrAddress)?
+            .address
+            .address();
         Ok((interface_id, IpAddress::Ipv4(source)))
     }
 
@@ -307,12 +315,19 @@ impl UdpSocket {
         let interface_id = if request.interface == Ipv4MulticastInterface::default() {
             None
         } else {
-            Some(self.resolve_multicast_interface(request.group, request.interface)?.0)
+            Some(
+                self.resolve_multicast_interface(request.group, request.interface)?
+                    .0,
+            )
         };
         let mut multicast = self.multicast.lock();
-        let index = multicast.memberships.iter().position(|(group, id)| {
-            *group == request.group && interface_id.is_none_or(|selected| selected == *id)
-        }).ok_or(NetError::NoSuchDeviceOrAddress)?;
+        let index = multicast
+            .memberships
+            .iter()
+            .position(|(group, id)| {
+                *group == request.group && interface_id.is_none_or(|selected| selected == *id)
+            })
+            .ok_or(NetError::NoSuchDeviceOrAddress)?;
         let (group, interface_id) = multicast.memberships.swap_remove(index);
         crate::get_service().leave_ipv4_multicast(group, interface_id);
         drop(multicast);
@@ -812,8 +827,14 @@ impl Pollable for UdpSocket {
         let shutdown = self.shutdown_state.load(Ordering::Acquire);
         let mut events = IoEvents::empty();
         self.with_smol_socket(|socket| {
-            events.set(IoEvents::IN, socket.can_recv() || shutdown & RCV_SHUTDOWN != 0);
-            events.set(IoEvents::OUT, socket.can_send() || shutdown & SEND_SHUTDOWN != 0);
+            events.set(
+                IoEvents::IN,
+                socket.can_recv() || shutdown & RCV_SHUTDOWN != 0,
+            );
+            events.set(
+                IoEvents::OUT,
+                socket.can_send() || shutdown & SEND_SHUTDOWN != 0,
+            );
         });
         events.set(IoEvents::RDHUP, shutdown & RCV_SHUTDOWN != 0);
         events.set(IoEvents::HUP, shutdown == SHUTDOWN_MASK);

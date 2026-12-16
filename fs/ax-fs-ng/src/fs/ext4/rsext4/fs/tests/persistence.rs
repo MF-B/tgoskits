@@ -120,20 +120,51 @@ fn explicit_sync_checkpoints_extlinux_rename_without_journal_replay() {
             .create("boot", NodeType::Directory, NodePermission::default(), 0, 0)
             .unwrap();
         let extlinux = boot
-            .create("extlinux", NodeType::Directory, NodePermission::default(), 0, 0)
+            .create(
+                "extlinux",
+                NodeType::Directory,
+                NodePermission::default(),
+                0,
+                0,
+            )
             .unwrap();
         let old = extlinux
-            .create("extlinux.conf", NodeType::RegularFile, NodePermission::default(), 0, 0)
+            .create(
+                "extlinux.conf",
+                NodeType::RegularFile,
+                NodePermission::default(),
+                0,
+                0,
+            )
             .unwrap();
-        old.entry().as_file().unwrap().write_at(&[b'o'; 807], 0).unwrap();
+        old.entry()
+            .as_file()
+            .unwrap()
+            .write_at(&[b'o'; 807], 0)
+            .unwrap();
         // Establish the old home-block image before replacing its directory entry.
-        filesystem.sync_core(super::super::writeback::CheckpointPolicy::Drain).unwrap();
+        filesystem
+            .sync_core(super::super::writeback::CheckpointPolicy::Drain)
+            .unwrap();
         let replacement = extlinux
-            .create("extlinux.conf.new", NodeType::RegularFile, NodePermission::default(), 0, 0)
+            .create(
+                "extlinux.conf.new",
+                NodeType::RegularFile,
+                NodePermission::default(),
+                0,
+                0,
+            )
             .unwrap();
         let new_config = [b'n'; 806];
-        replacement.entry().as_file().unwrap().write_at(&new_config, 0).unwrap();
-        extlinux.rename("extlinux.conf.new", &extlinux, "extlinux.conf").unwrap();
+        replacement
+            .entry()
+            .as_file()
+            .unwrap()
+            .write_at(&new_config, 0)
+            .unwrap();
+        extlinux
+            .rename("extlinux.conf.new", &extlinux, "extlinux.conf")
+            .unwrap();
         if sync_file {
             replacement.sync(false).unwrap();
         } else {
@@ -152,18 +183,21 @@ fn explicit_sync_checkpoints_extlinux_rename_without_journal_replay() {
                 flushes: Arc::new(AtomicUsize::new(0)),
             }),
             BlockRegion::from_num_blocks((TEST_DEVICE_BYTES / TEST_SECTOR_BYTES) as u64),
-        ).unwrap();
+        )
+        .unwrap();
         let services = MountServices::new(Ext4Clock, Ext4Entropy, Ext4Observer);
         let mut boot_reader = rsext4::Ext4::mount(
             disk,
             services,
             rsext4::MountOptions::read_only_no_journal_replay(),
-        ).unwrap();
+        )
+        .unwrap();
         let mut parent = boot_reader.root_inode();
         for name in [b"boot".as_slice(), b"extlinux", b"extlinux.conf"] {
-            parent = boot_reader.lookup_child_number(
-                parent, rsext4::FileName::new(name).unwrap(),
-            ).unwrap().expect("renamed boot configuration must be in home blocks");
+            parent = boot_reader
+                .lookup_child_number(parent, rsext4::FileName::new(name).unwrap())
+                .unwrap()
+                .expect("renamed boot configuration must be in home blocks");
         }
         assert_eq!(boot_reader.inode(parent).unwrap().size, 806);
         let mut actual = [0; 807];

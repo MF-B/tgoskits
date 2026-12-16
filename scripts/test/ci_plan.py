@@ -972,6 +972,10 @@ def _normalize_check(check: dict[str, Any], context: PlanContext) -> dict[str, A
 
 def _container_image(environment: str, repository: str) -> str:
     repository = repository.lower()
+    # The ROCK 4D fork consumes the public images built by upstream. Keep
+    # runner selection and trust decisions tied to the workflow repository.
+    if repository == "mf-b/tgoskits":
+        repository = UPSTREAM_REPOSITORY
     if environment == "host":
         return ""
     if environment == "base":

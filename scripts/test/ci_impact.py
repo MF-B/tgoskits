@@ -38,6 +38,13 @@ FULL_PREFIXES = (
     Path("os/axvisor/xtask"),
 )
 IGNORED_APP_PREFIX = Path("apps")
+# These directories contain manual hardware probes and captured results, not
+# `starry app` suites. Unavailable board inputs retain OS-wide CI coverage.
+ROCK_4D_PROBES = (
+    Path("benchmarks/starry/rock-4d-validation"),
+    Path("benchmarks/starry/rock-4d-vdpu383"),
+    Path("benchmarks/starry/rock-4d-tennis-follow"),
+)
 TEST_SUITE_PATHS = (
     (Path("test-suit/arceos"), "arceos"),
     (Path("test-suit/starryos"), "starry"),
@@ -609,19 +616,24 @@ def _affected_axtest_runs_in_arceos_ci(
 
 def _package_axtest_arches(package: dict) -> set[str]:
     package_metadata = package.get("metadata") or {}
-    docs_metadata = package_metadata.get("docs") or {}
-    if not isinstance(docs_metadata, dict):
-        raise ImpactError(f"invalid docs metadata for `{package['name']}`")
-    rustdoc_metadata = docs_metadata.get("rs") or {}
-    if not isinstance(rustdoc_metadata, dict):
-        raise ImpactError(f"invalid docs.rs metadata for `{package['name']}`")
-    declared_targets = rustdoc_metadata.get("targets")
+    # Match axbuild's ktest discovery. For example, axvm documents Linux
+    # targets but declares a bare-metal AArch64 target for its runtime tests.
+    axtest_metadata = package_metadata.get("axtest") or {}
+    declared_targets = axtest_metadata.get("target_triples")
+    if declared_targets is None:
+        docs_metadata = package_metadata.get("docs") or {}
+        if not isinstance(docs_metadata, dict):
+            raise ImpactError(f"invalid docs metadata for `{package['name']}`")
+        rustdoc_metadata = docs_metadata.get("rs") or {}
+        if not isinstance(rustdoc_metadata, dict):
+            raise ImpactError(f"invalid docs.rs metadata for `{package['name']}`")
+        declared_targets = rustdoc_metadata.get("targets")
     if declared_targets is None:
         return {"x86_64"}
     if not isinstance(declared_targets, list) or any(
         not isinstance(target, str) for target in declared_targets
     ):
-        raise ImpactError(f"invalid docs.rs targets for `{package['name']}`")
+        raise ImpactError(f"invalid test targets for `{package['name']}`")
     target_to_arch = {target: arch for arch, target in ARCH_TARGETS.items()}
     supported_arches = {
         target_to_arch[target]
@@ -640,6 +652,8 @@ def _is_known_input_path(path: Path) -> bool:
 
 
 def _test_suite_os(path: Path) -> str | None:
+    if any(_is_prefix(path, prefix) for prefix in ROCK_4D_PROBES):
+        return None
     for prefix, os_name in TEST_SUITE_PATHS:
         if _is_prefix(path, prefix):
             return os_name
@@ -647,6 +661,9 @@ def _test_suite_os(path: Path) -> str | None:
 
 
 def _known_input_selections(path: Path) -> set[str]:
+    if any(_is_prefix(path, prefix) for prefix in ROCK_4D_PROBES):
+        return {"starry:board:rock-4d"}
+
     for prefix, selection in CI_OWNED_APP_INPUTS:
         if _is_prefix(path, prefix):
             return {selection}

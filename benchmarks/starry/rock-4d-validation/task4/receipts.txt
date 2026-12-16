@@ -1,0 +1,69 @@
+final-probes
+PASS: boot tmpfs is sticky and writable
+PASS: create sticky directory
+PASS: restore sticky directory permissions
+PASS: sticky directory keeps mode 01777 after setup
+PASS: create sticky victim
+PASS: create sticky replacement target
+PASS: create sticky directory victim
+PASS: sticky directory protects a file owned by another user
+PASS: sticky unlink leaves the victim unchanged
+PASS: ordinary rename of the same sticky entry is a no-op
+PASS: sticky directory protects rename of another user's file
+PASS: sticky rename leaves the source unchanged
+PASS: sticky directory protects another user's directory
+PASS: sticky directory still permits creation with write+search access
+PASS: RENAME_NOREPLACE reports an existing target before sticky checks
+PASS: sticky rename protects an existing target owned by another user
+PASS: failed sticky replacement leaves both entries unchanged
+PASS: file owner can unlink its own sticky entry
+
+final-shm
+1777 /dev/shm
+    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0
+uid=65534(nobody) gid=65534(nobody) groups=65534(nobody)
+role=listener uid=65534
+role=talker uid=65534
+[INFO] [0000000074.558018509] [talker]: TX frame=1 bytes=230400
+[INFO] [0000000074.574700791] [listener]: RX verified frame=1 bytes=230400
+[INFO] [0000000074.605113295] [talker]: TX frame=2 bytes=230400
+[INFO] [0000000074.610218879] [listener]: RX verified frame=2 bytes=230400
+[INFO] [0000000074.649166315] [talker]: TX frame=3 bytes=230400
+[INFO] [0000000074.653390322] [listener]: RX verified frame=3 bytes=230400
+[INFO] [0000000074.693202379] [talker]: TX frame=4 bytes=230400
+[INFO] [0000000074.697435134] [listener]: RX verified frame=4 bytes=230400
+[INFO] [0000000074.737216244] [talker]: TX frame=5 bytes=230400
+[INFO] [0000000074.741457585] [listener]: RX verified frame=5 bytes=230400
+[INFO] [0000000074.781272555] [talker]: TX frame=6 bytes=230400
+[INFO] [0000000074.785495635] [listener]: RX verified frame=6 bytes=230400
+[INFO] [0000000074.825241829] [talker]: TX frame=7 bytes=230400
+[INFO] [0000000074.829426158] [listener]: RX verified frame=7 bytes=230400
+[INFO] [0000000074.869221003] [talker]: TX frame=8 bytes=230400
+[INFO] [0000000074.873446504] [listener]: RX verified frame=8 bytes=230400
+image-rc=0
+    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0
+
+final-udp
+1777 /dev/shm
+    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0
+uid=65534(nobody) gid=65534(nobody) groups=65534(nobody)
+role=listener uid=65534
+role=talker uid=65534
+[INFO] [0000000075.779758308] [talker]: TX frame=1 bytes=230400
+[INFO] [0000000075.787393727] [listener]: RX verified frame=1 bytes=230400
+[INFO] [0000000075.825615081] [talker]: TX frame=2 bytes=230400
+[INFO] [0000000075.831682365] [listener]: RX verified frame=2 bytes=230400
+[INFO] [0000000075.870048063] [talker]: TX frame=3 bytes=230400
+[INFO] [0000000075.874942572] [listener]: RX verified frame=3 bytes=230400
+[INFO] [0000000075.914092230] [talker]: TX frame=4 bytes=230400
+[INFO] [0000000075.919244429] [listener]: RX verified frame=4 bytes=230400
+[INFO] [0000000075.958545955] [talker]: TX frame=5 bytes=230400
+[INFO] [0000000075.963939323] [listener]: RX verified frame=5 bytes=230400
+[INFO] [0000000076.003026855] [talker]: TX frame=6 bytes=230400
+[INFO] [0000000076.008364287] [listener]: RX verified frame=6 bytes=230400
+[INFO] [0000000076.047634427] [talker]: TX frame=7 bytes=230400
+[INFO] [0000000076.053767756] [listener]: RX verified frame=7 bytes=230400
+[INFO] [0000000076.092017647] [talker]: TX frame=8 bytes=230400
+[INFO] [0000000076.096801834] [listener]: RX verified frame=8 bytes=230400
+image-rc=0
+    lo: 1908388    1428    0    0    0     0          0         0  1908388    1428    0    0    0     0       0          0

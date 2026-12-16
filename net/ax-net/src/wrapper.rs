@@ -96,8 +96,7 @@ impl<'a> SocketSetWrapper<'a> {
         let mut binds = self.udp_binds.lock();
         let entries = binds.entry(port).or_default();
         if entries.iter().any(|entry| {
-            !(reuse_address && entry.reuse_address)
-                && udp_binds_conflict(entry, addr, reuse_port)
+            !(reuse_address && entry.reuse_address) && udp_binds_conflict(entry, addr, reuse_port)
         }) {
             return Err(NetError::AddrInUse);
         }

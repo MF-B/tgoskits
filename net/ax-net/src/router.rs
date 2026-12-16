@@ -737,11 +737,8 @@ impl Router {
                 let direct = device.inner.recv_direct(
                     now(),
                     &mut |packet| {
-                        if !accepts_ipv4_multicast(
-                            ipv4_multicast_memberships,
-                            interface_id,
-                            packet,
-                        ) {
+                        if !accepts_ipv4_multicast(ipv4_multicast_memberships, interface_id, packet)
+                        {
                             return true;
                         }
                         snoop_tcp_packet(packet, sockets);
@@ -778,11 +775,7 @@ impl Router {
                     device.count_rx_errors(1);
                     break;
                 };
-                if !accepts_ipv4_multicast(
-                    ipv4_multicast_memberships,
-                    interface_id,
-                    packet,
-                ) {
+                if !accepts_ipv4_multicast(ipv4_multicast_memberships, interface_id, packet) {
                     device.count_rx(frame_len);
                     budget -= 1;
                     continue;
@@ -1096,10 +1089,9 @@ fn dispatch_ipv4_multicast_packet(
 ) -> DispatchOutcome {
     let packet = Ipv4Packet::new_checked(bytes).expect("smoltcp emitted an IPv4 packet");
     let group = packet.dst_addr();
-    let route = table.read().select_route_for_source(
-        &IpAddress::Ipv4(group),
-        &IpAddress::Ipv4(packet.src_addr()),
-    );
+    let route = table
+        .read()
+        .select_route_for_source(&IpAddress::Ipv4(group), &IpAddress::Ipv4(packet.src_addr()));
     let Some(route) = route else {
         debug!("No multicast route for {} to {}", packet.src_addr(), group);
         return DispatchOutcome::Consumed(false);
@@ -1161,7 +1153,10 @@ impl smoltcp::phy::TxToken for TxToken<'_> {
     where
         F: FnOnce(&mut [u8]) -> R,
     {
-        assert!(len <= STANDARD_MTU, "smoltcp TX must respect the router IP MTU");
+        assert!(
+            len <= STANDARD_MTU,
+            "smoltcp TX must respect the router IP MTU"
+        );
         // receive()/transmit() checked for a free MTU-sized slot. This token's
         // exclusive borrow prevents any intervening enqueue before consume().
         let slot = self
@@ -2475,10 +2470,11 @@ mod tcp_frame_tests {
             // Use the actual loopback route, MTU, queue capacities, and socket
             // buffer constants. Only the clock and application schedule vary.
             let address = crate::register_loopback(&mut router, &mut interfaces).address();
-            let mut interface =
-                Interface::new(Config::new(HardwareAddress::Ip), &mut router, now);
+            let mut interface = Interface::new(Config::new(HardwareAddress::Ip), &mut router, now);
             interface.update_ip_addrs(|addresses| {
-                addresses.push(IpCidr::new(IpAddress::Ipv4(address), 8)).unwrap();
+                addresses
+                    .push(IpCidr::new(IpAddress::Ipv4(address), 8))
+                    .unwrap();
             });
             let mut sockets = SocketSet::new(vec![]);
             let make_socket = || {
@@ -2517,13 +2513,18 @@ mod tcp_frame_tests {
         fn poll(&mut self, now: Instant) -> bool {
             // This is Service::poll's loopback order: fully poll smoltcp, then
             // dispatch the bounded TX queue back into the real RX queue.
-            let changed = self.interface.poll(now, &mut self.router, &mut self.sockets)
+            let changed = self
+                .interface
+                .poll(now, &mut self.router, &mut self.sockets)
                 == PollResult::SocketStateChanged;
             for offset in 0..self.router.tx_buffer.len() {
                 let bytes = self.router.tx_buffer.get_allocated(offset, 1)[0].as_bytes();
                 let ip = Ipv4Packet::new_checked(bytes).unwrap();
                 let tcp = TcpPacket::new_checked(ip.payload()).unwrap();
-                assert!(ip.verify_checksum(), "invalid loopback IPv4 checksum at {now:?}");
+                assert!(
+                    ip.verify_checksum(),
+                    "invalid loopback IPv4 checksum at {now:?}"
+                );
                 assert!(
                     tcp.verify_checksum(&ip.src_addr().into(), &ip.dst_addr().into()),
                     "invalid loopback TCP checksum at {now:?}: seq={} ack={} len={}",
@@ -2546,7 +2547,8 @@ mod tcp_frame_tests {
                         assert_eq!(
                             tcp.seq_number(),
                             next_seq,
-                            "unexpected retransmission at {now:?}: sent={} tail={} zero={:?} reopen={:?} receiver_acks={:?} rx_queue={} reopened_data={:?}",
+                            "unexpected retransmission at {now:?}: sent={} tail={} zero={:?} \
+                             reopen={:?} receiver_acks={:?} rx_queue={} reopened_data={:?}",
                             self.sent,
                             FRAME_LEN - self.sent,
                             self.zero_update,
@@ -2655,16 +2657,26 @@ mod tcp_frame_tests {
                         let mut consumed = 0;
                         let mut reading = false;
                         while consumed != FRAME_LEN
-                            || stream.sockets.get::<tcp::Socket>(stream.sender).send_queue() != 0
+                            || stream
+                                .sockets
+                                .get::<tcp::Socket>(stream.sender)
+                                .send_queue()
+                                != 0
                         {
                             assert!(
                                 now - start < Duration::from_secs(1),
-                                "frame stalled: {case:?} queued={queued} consumed={consumed} tail={} \
-                                 sent={} rx_queue={} tx_queue={} next_poll={:?}",
+                                "frame stalled: {case:?} queued={queued} consumed={consumed} \
+                                 tail={} sent={} rx_queue={} tx_queue={} next_poll={:?}",
                                 FRAME_LEN - consumed,
                                 stream.sent,
-                                stream.sockets.get::<tcp::Socket>(stream.receiver).recv_queue(),
-                                stream.sockets.get::<tcp::Socket>(stream.sender).send_queue(),
+                                stream
+                                    .sockets
+                                    .get::<tcp::Socket>(stream.receiver)
+                                    .recv_queue(),
+                                stream
+                                    .sockets
+                                    .get::<tcp::Socket>(stream.sender)
+                                    .send_queue(),
                                 stream.interface.poll_at(now, &stream.sockets),
                             );
                             let mut progress = false;
@@ -2694,9 +2706,8 @@ mod tcp_frame_tests {
                                         } else {
                                             FRAME_LEN
                                         };
-                                        let count = read_batch
-                                            .min(bytes.len())
-                                            .min(boundary - consumed);
+                                        let count =
+                                            read_batch.min(bytes.len()).min(boundary - consumed);
                                         assert_eq!(
                                             &bytes[..count],
                                             &frame[consumed..consumed + count]
@@ -2738,10 +2749,7 @@ mod tcp_frame_tests {
                                     .max(next_tick)
                             };
                         }
-                        assert!(
-                            reading,
-                            "the scenario did not exhaust the window: {case:?}"
-                        );
+                        assert!(reading, "the scenario did not exhaust the window: {case:?}");
                         assert_eq!(stream.sent, FRAME_LEN);
                     }
                 }
@@ -2820,31 +2828,48 @@ mod ipv4_fragment_tests {
         fn new(last_octet: u8, rx: Arc<RawSpinLock<Wire>>, tx: Arc<RawSpinLock<Wire>>) -> Self {
             let id = InterfaceId::new(2);
             let ip = Ipv4Cidr::new(Ipv4Address::new(10, 0, 0, last_octet), 24);
-            let port = Port { mac: [2, 0, 0, 0, 0, last_octet], rx, tx };
+            let port = Port {
+                mac: [2, 0, 0, 0, 0, last_octet],
+                rx,
+                tx,
+            };
             let mut router = Router::new(Arc::new(RawSpinRwLock::new(RouteTable::new())));
             let dev = router.add_device(
                 id,
-                Box::new(EthernetDevice::new(id, "fragment-test".into(), Box::new(port), Some(ip))),
+                Box::new(EthernetDevice::new(
+                    id,
+                    "fragment-test".into(),
+                    Box::new(port),
+                    Some(ip),
+                )),
             );
             router.set_ipv4_config(dev, id, 0, Some(ip), None);
-            let mut iface = Interface::new(
-                Config::new(HardwareAddress::Ip),
-                &mut router,
-                Instant::ZERO,
-            );
+            let mut iface =
+                Interface::new(Config::new(HardwareAddress::Ip), &mut router, Instant::ZERO);
             iface.update_ip_addrs(|addrs| addrs.push(ip.into()).unwrap());
-            Self { router, iface, sockets: SocketSet::new(vec![]) }
+            Self {
+                router,
+                iface,
+                sockets: SocketSet::new(vec![]),
+            }
         }
 
         fn join(&mut self, group: Ipv4Address) {
-            self.router.add_ipv4_multicast_membership(group, InterfaceId::new(2));
+            self.router
+                .add_ipv4_multicast_membership(group, InterfaceId::new(2));
             self.iface.join_multicast_group(group).unwrap();
         }
 
         fn socket(&mut self, port: u16) -> SocketHandle {
             let mut socket = udp::Socket::new(
-                udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 8], vec![0; UDP_RX_BUF_LEN]),
-                udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 8], vec![0; UDP_TX_BUF_LEN]),
+                udp::PacketBuffer::new(
+                    vec![udp::PacketMetadata::EMPTY; 8],
+                    vec![0; UDP_RX_BUF_LEN],
+                ),
+                udp::PacketBuffer::new(
+                    vec![udp::PacketMetadata::EMPTY; 8],
+                    vec![0; UDP_TX_BUF_LEN],
+                ),
             );
             socket.bind(port).unwrap();
             self.sockets.add(socket)
@@ -2852,7 +2877,8 @@ mod ipv4_fragment_tests {
 
         fn poll(&mut self, timestamp: Instant) {
             self.router.poll(timestamp, &mut self.sockets, |_, _| {});
-            self.iface.poll(timestamp, &mut self.router, &mut self.sockets);
+            self.iface
+                .poll(timestamp, &mut self.router, &mut self.sockets);
             self.router.dispatch(timestamp, &mut self.sockets);
         }
 
@@ -2860,7 +2886,10 @@ mod ipv4_fragment_tests {
             let socket = self.sockets.get_mut::<udp::Socket>(handle);
             while socket.can_recv() {
                 let (bytes, meta) = socket.recv().unwrap();
-                assert_eq!(received_traffic_class(meta.meta), Some(ReceivedTrafficClass::Ipv4(0x2e)));
+                assert_eq!(
+                    received_traffic_class(meta.meta),
+                    Some(ReceivedTrafficClass::Ipv4(0x2e))
+                );
                 received.push((meta.endpoint.port, bytes.to_vec()));
             }
         }
@@ -2872,7 +2901,10 @@ mod ipv4_fragment_tests {
         // fragments and the largest legal IPv4 UDP payload with real budgets.
         let lengths = [1472usize, 1473, 2048, 4096, 65507];
         for (mode, multicast_loop) in [None, Some(false), Some(true)].into_iter().enumerate() {
-            let outbound = Arc::new(RawSpinLock::new(Wire { stalls: 2, ..Wire::default() }));
+            let outbound = Arc::new(RawSpinLock::new(Wire {
+                stalls: 2,
+                ..Wire::default()
+            }));
             let inbound = Arc::new(RawSpinLock::new(Wire::default()));
             let mut sender = Endpoint::new(2, Arc::clone(&inbound), Arc::clone(&outbound));
             let mut receiver = Endpoint::new(3, Arc::clone(&outbound), Arc::clone(&inbound));
@@ -2893,22 +2925,31 @@ mod ipv4_fragment_tests {
             for (index, len) in lengths.into_iter().enumerate() {
                 let port = 49173 + (mode * 10 + index) as u16;
                 let handle = sender.socket(port);
-                let payload: Vec<u8> = (0..len).map(|n| (n.wrapping_mul(37) + index) as u8).collect();
+                let payload: Vec<u8> = (0..len)
+                    .map(|n| (n.wrapping_mul(37) + index) as u8)
+                    .collect();
                 let remote = IpEndpoint::new(destination.into(), receiver_port);
                 let key = EgressIpTosKey::exact(
                     IpProtocol::Udp,
                     (Ipv4Address::new(10, 0, 0, 2), port).into(),
                     remote,
-                ).unwrap();
+                )
+                .unwrap();
                 set_egress_ip_tos(key, 0x2e);
                 keys.push(key);
                 let meta = udp::UdpMetadata::from(remote);
-                sender.sockets.get_mut::<udp::Socket>(handle)
+                sender
+                    .sockets
+                    .get_mut::<udp::Socket>(handle)
                     .set_multicast_loop(multicast_loop.unwrap_or(false));
                 if index + 1 == lengths.len() {
                     pending_max = Some((handle, meta));
                 } else {
-                    sender.sockets.get_mut::<udp::Socket>(handle).send_slice(&payload, meta).unwrap();
+                    sender
+                        .sockets
+                        .get_mut::<udp::Socket>(handle)
+                        .send_slice(&payload, meta)
+                        .unwrap();
                 }
                 expected.push((port, payload));
             }
@@ -2921,8 +2962,11 @@ mod ipv4_fragment_tests {
                 if received.len() == lengths.len() - 1
                     && let Some((handle, meta)) = pending_max.take()
                 {
-                    sender.sockets.get_mut::<udp::Socket>(handle)
-                        .send_slice(&expected.last().unwrap().1, meta).unwrap();
+                    sender
+                        .sockets
+                        .get_mut::<udp::Socket>(handle)
+                        .send_slice(&expected.last().unwrap().1, meta)
+                        .unwrap();
                 }
                 let timestamp = Instant::from_millis(tick);
                 sender.poll(timestamp);
@@ -2935,11 +2979,20 @@ mod ipv4_fragment_tests {
             }
             received.sort_by_key(|(port, _)| *port);
             echoed.sort_by_key(|(port, _)| *port);
-            assert_eq!(received, expected, "mode {mode}: reassembly lost or changed a UDP datagram");
+            assert_eq!(
+                received, expected,
+                "mode {mode}: reassembly lost or changed a UDP datagram"
+            );
             if multicast_loop == Some(true) {
-                assert_eq!(echoed, expected, "every multicast fragment must preserve local echo intent");
+                assert_eq!(
+                    echoed, expected,
+                    "every multicast fragment must preserve local echo intent"
+                );
             } else {
-                assert!(echoed.is_empty(), "multicast loop disabled must suppress local echo");
+                assert!(
+                    echoed.is_empty(),
+                    "multicast loop disabled must suppress local echo"
+                );
             }
 
             let wire = outbound.lock_irqsave();
@@ -2964,8 +3017,14 @@ mod ipv4_fragment_tests {
                 }
             }
             let payload_mtu = (STANDARD_MTU - 20) / 8 * 8;
-            let expected_fragments: usize = lengths.into_iter().map(|len| (len + 8).div_ceil(payload_mtu)).sum();
-            assert_eq!(udp_fragments, expected_fragments, "backpressure duplicated or lost a fragment");
+            let expected_fragments: usize = lengths
+                .into_iter()
+                .map(|len| (len + 8).div_ceil(payload_mtu))
+                .sum();
+            assert_eq!(
+                udp_fragments, expected_fragments,
+                "backpressure duplicated or lost a fragment"
+            );
         }
     }
 }
