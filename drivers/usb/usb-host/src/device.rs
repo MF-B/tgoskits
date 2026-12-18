@@ -214,7 +214,10 @@ enum InterfaceSessionState {
 enum DeviceLifecycle {
     Active,
     Broken,
+    // A transfer can report unplug before the controller releases its slot.
     Disconnected,
+    Quiesced,
+    QuiesceFailed,
 }
 
 struct InterfaceRegistration {
@@ -540,9 +543,11 @@ impl Device {
     /// Stops all HCD activity for this device and revokes every published endpoint.
     pub async fn disconnect(&mut self) -> crate::err::Result {
         match self.lifecycle {
-            DeviceLifecycle::Disconnected => return Ok(()),
-            DeviceLifecycle::Broken => return Err(USBError::InterfaceBroken),
-            DeviceLifecycle::Active => {}
+            DeviceLifecycle::Quiesced => return Ok(()),
+            // A failed teardown may already have disabled the slot. Retrying
+            // could target a new device that has since acquired that slot.
+            DeviceLifecycle::QuiesceFailed => return Err(USBError::InterfaceBroken),
+            DeviceLifecycle::Active | DeviceLifecycle::Broken | DeviceLifecycle::Disconnected => {}
         }
 
         let registrations = self
@@ -567,14 +572,20 @@ impl Device {
                 }
                 self.ctrl_ep_ref().disconnect();
                 self.claimed_interfaces.clear();
-                self.lifecycle = DeviceLifecycle::Disconnected;
+                if self.lifecycle != DeviceLifecycle::Active {
+                    info!(
+                        "usb: controller teardown completed after {:?}",
+                        self.lifecycle
+                    );
+                }
+                self.lifecycle = DeviceLifecycle::Quiesced;
                 Ok(())
             }
             Err(err) => {
                 for (state, _) in registrations {
                     *state.lock() = InterfaceSessionState::Broken;
                 }
-                self.lifecycle = DeviceLifecycle::Broken;
+                self.lifecycle = DeviceLifecycle::QuiesceFailed;
                 Err(err)
             }
         }
@@ -591,8 +602,12 @@ impl Device {
     fn ensure_active(&self) -> Result<(), USBError> {
         match self.lifecycle {
             DeviceLifecycle::Active => Ok(()),
-            DeviceLifecycle::Broken => Err(USBError::InterfaceBroken),
-            DeviceLifecycle::Disconnected => Err(TransferError::Disconnected.into()),
+            DeviceLifecycle::Broken | DeviceLifecycle::QuiesceFailed => {
+                Err(USBError::InterfaceBroken)
+            }
+            DeviceLifecycle::Disconnected | DeviceLifecycle::Quiesced => {
+                Err(TransferError::Disconnected.into())
+            }
         }
     }
 
@@ -741,6 +756,9 @@ mod tests {
         configurations: Vec<ConfigurationDescriptor>,
         control: EndpointHandle,
         rejected_alternate: Option<u8>,
+        release_error: Option<USBError>,
+        disconnect_calls: usize,
+        fail_disconnect: bool,
     }
 
     impl TestDevice {
@@ -763,6 +781,9 @@ mod tests {
                 configurations: Vec::new(),
                 control: EndpointHandle::new(EndpointInfo::control(), TestEndpoint),
                 rejected_alternate,
+                release_error: None,
+                disconnect_calls: 0,
+                fail_disconnect: false,
             }
         }
 
@@ -825,7 +846,7 @@ mod tests {
             &'a mut self,
             _interface: u8,
         ) -> BoxFuture<'a, Result<(), USBError>> {
-            async { Ok(()) }.boxed()
+            async move { self.release_error.take().map_or(Ok(()), Err) }.boxed()
         }
 
         fn set_configuration<'a>(
@@ -836,7 +857,15 @@ mod tests {
         }
 
         fn disconnect(&mut self) -> BoxFuture<'_, Result<(), USBError>> {
-            async { Ok(()) }.boxed()
+            self.disconnect_calls += 1;
+            let fail = self.fail_disconnect;
+            async move {
+                if fail {
+                    return Err(USBError::InterfaceBroken);
+                }
+                Ok(())
+            }
+            .boxed()
         }
 
         fn update_hub(&mut self, _params: HubParams) -> BoxFuture<'_, Result<(), USBError>> {
@@ -906,6 +935,40 @@ mod tests {
             session.endpoint(1),
             Err(USBError::TransferError(TransferError::Disconnected))
         ));
+    }
+
+    #[test]
+    fn disconnect_after_release_error_still_quiesces_controller_once() {
+        for error in [
+            USBError::InterfaceBroken,
+            TransferError::Disconnected.into(),
+        ] {
+            let mut backend = TestDevice::new(None);
+            backend.release_error = Some(error);
+            let mut device = Device::from(backend);
+            let mut session = block_on_ready(device.claim_interface(0, 0)).unwrap();
+            let endpoint = session.endpoint(1).unwrap();
+            assert!(block_on_ready(session.release(&mut device)).is_err());
+            assert!(device.ensure_active().is_err());
+            block_on_ready(device.disconnect()).unwrap();
+            block_on_ready(device.disconnect()).unwrap();
+            assert_eq!(device.as_raw::<TestDevice>().disconnect_calls, 1);
+            assert!(device.claimed_interfaces.is_empty());
+            assert!(matches!(
+                endpoint.submit(TransferRequest::bulk_out(&[])),
+                Err(TransferError::Disconnected)
+            ));
+        }
+    }
+
+    #[test]
+    fn disconnect_failure_does_not_retry_a_possibly_disabled_slot() {
+        let mut backend = TestDevice::new(None);
+        backend.fail_disconnect = true;
+        let mut device = Device::from(backend);
+        assert!(block_on_ready(device.disconnect()).is_err());
+        assert!(block_on_ready(device.disconnect()).is_err());
+        assert_eq!(device.as_raw::<TestDevice>().disconnect_calls, 1);
     }
 
     fn claimed_session(rejected_alternate: Option<u8>) -> (Device, InterfaceSession) {

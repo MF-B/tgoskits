@@ -721,7 +721,11 @@ impl UsbFsManager {
                 }
             };
 
-            let probe_result = crate::task::future::block_on(guard.host_mut().probe_devices());
+            let probe_result = crate::task::future::block_on(
+                guard.host_mut().probe_devices_with_disconnect(|ids| {
+                    self.disconnect_devices(device_id, ids);
+                }),
+            );
             drop(guard);
             match probe_result {
                 Ok(devices) => {
@@ -954,10 +958,6 @@ impl UsbFsManager {
     }
 
     fn apply_probe_results(&self, device_id: RDriveDeviceId, bus_num: u8, changes: ProbeChanges) {
-        let ProbeChanges {
-            connected: devices,
-            disconnected,
-        } = changes;
         let mut state = self.state.lock_irqsave();
         let Some(host_index) = state
             .hosts
@@ -970,7 +970,7 @@ impl UsbFsManager {
         let updates = {
             let host_state = &mut state.hosts[host_index];
             let mut updates = Vec::new();
-            for device in devices {
+            for device in changes.connected {
                 let stable_id = UsbStableId {
                     host_device_id: device_id,
                     device_id: device.id(),
@@ -987,20 +987,6 @@ impl UsbFsManager {
             }
             updates
         };
-
-        let disconnected_devices = disconnected
-            .into_iter()
-            .filter_map(|disconnected_id| {
-                let stable_id = UsbStableId {
-                    host_device_id: device_id,
-                    device_id: disconnected_id,
-                };
-                let record = state.devices.get_mut(&stable_id)?;
-                record.present = false;
-                record.unopened_info = None;
-                record.live_device.take()
-            })
-            .collect::<Vec<_>>();
 
         for (stable_id, snapshot, unopened_info, openable) in updates {
             let record = state
@@ -1027,8 +1013,26 @@ impl UsbFsManager {
             record.openable = openable;
             record.unopened_info = unopened_info;
         }
-        drop(state);
+    }
 
+    fn disconnect_devices(&self, host_id: RDriveDeviceId, disconnected: &[usize]) {
+        let disconnected_devices = {
+            let mut state = self.state.lock_irqsave();
+            disconnected
+                .iter()
+                .copied()
+                .filter_map(|device_id| {
+                    let stable_id = UsbStableId {
+                        host_device_id: host_id,
+                        device_id,
+                    };
+                    let record = state.devices.get_mut(&stable_id)?;
+                    record.present = false;
+                    record.unopened_info = None;
+                    record.live_device.take()
+                })
+                .collect::<Vec<_>>()
+        };
         for live_device in disconnected_devices {
             let mut device = live_device.device.lock();
             if let Err(err) = crate::task::future::block_on(device.disconnect()) {
@@ -1787,7 +1791,11 @@ pub(super) fn initialize_hosts(manager: &UsbFsManager) -> UsbHostInitReport {
                 irq::bootstrap_device(device_id);
                 manager.begin_initial_probe(device_id);
             },
-            |guard| match crate::task::future::block_on(guard.host_mut().probe_devices()) {
+            |guard| match crate::task::future::block_on(
+                guard.host_mut().probe_devices_with_disconnect(|ids| {
+                    manager.disconnect_devices(device_id, ids);
+                }),
+            ) {
                 Ok(devices) => Some(devices),
                 Err(err) => {
                     warn!("usbfs: initial probe failed on bus {bus_num}: {err:?}");

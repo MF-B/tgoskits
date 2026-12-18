@@ -118,6 +118,10 @@ where
         self.register(index).read_volatile()
     }
 
+    pub fn write_volatile_at(&mut self, index: usize, value: PortStatusAndControlRegister) {
+        self.register(index).write_volatile(value);
+    }
+
     pub fn update_volatile_at<F>(&mut self, index: usize, update: F)
     where
         F: FnOnce(&mut PortStatusAndControlRegister),

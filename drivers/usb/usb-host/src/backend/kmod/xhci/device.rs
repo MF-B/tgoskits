@@ -36,6 +36,10 @@ use crate::{
 
 fn endpoint_address_dci(address: u8) -> u8 {
     let endpoint_number = address & 0x0f;
+    // EP0 shares one context for both directions. DCI 0 is the slot context.
+    if endpoint_number == 0 {
+        return Dci::CTRL.as_u8();
+    }
     endpoint_number * 2 + u8::from(address & 0x80 != 0)
 }
 
@@ -1089,5 +1093,18 @@ impl DeviceOp for Device {
 
     fn update_hub(&mut self, params: HubParams) -> BoxFuture<'_, Result<()>> {
         self.update_hub_inner(params).boxed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Dci, EndpointInfo, endpoint_address_dci};
+
+    #[test]
+    fn disconnect_routes_match_registered_endpoint_contexts() {
+        let control = EndpointInfo::control().address.raw();
+        assert_eq!(endpoint_address_dci(control), Dci::CTRL.as_u8());
+        assert_eq!(endpoint_address_dci(0x01), 2);
+        assert_eq!(endpoint_address_dci(0x81), 3);
     }
 }

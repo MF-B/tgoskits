@@ -16,6 +16,9 @@ pub mod kmod;
 
 pub(crate) mod ty;
 
+#[cfg(kmod)]
+pub(crate) type DisconnectHandler<'a> = dyn FnMut(&[usize]) + Send + 'a;
+
 define_int_type!(Dci, u8);
 define_int_type!(PortId, usize);
 define_int_type!(DeviceId, u32);
@@ -39,6 +42,20 @@ pub(crate) trait BackendOp: Send + Any + 'static {
     #[cfg(any(kmod, umod))]
     /// 探测已连接的设备
     fn device_list<'a>(&'a mut self) -> BoxFuture<'a, Result<ProbeChangesOp, USBError>>;
+
+    #[cfg(kmod)]
+    fn device_list_with_disconnect<'a>(
+        &'a mut self,
+        on_disconnect: &'a mut DisconnectHandler<'_>,
+    ) -> BoxFuture<'a, Result<ProbeChangesOp, USBError>> {
+        Box::pin(async move {
+            let changes = self.device_list().await?;
+            if !changes.disconnected.is_empty() {
+                on_disconnect(&changes.disconnected);
+            }
+            Ok(changes)
+        })
+    }
 
     fn open_device<'a>(
         &'a mut self,

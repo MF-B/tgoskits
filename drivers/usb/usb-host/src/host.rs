@@ -33,7 +33,23 @@ impl USBHost {
 
     #[cfg(any(kmod, umod))]
     pub async fn probe_devices(&mut self) -> Result<ProbeChanges> {
-        let changes = self.backend.device_list().await?;
+        self.backend.device_list().await.map(Self::probe_changes)
+    }
+
+    /// Waits for the owner of removed devices to release them before enumeration.
+    #[cfg(kmod)]
+    pub async fn probe_devices_with_disconnect(
+        &mut self,
+        mut on_disconnect: impl FnMut(&[usize]) + Send,
+    ) -> Result<ProbeChanges> {
+        self.backend
+            .device_list_with_disconnect(&mut on_disconnect)
+            .await
+            .map(Self::probe_changes)
+    }
+
+    #[cfg(any(kmod, umod))]
+    fn probe_changes(changes: ProbeChangesOp) -> ProbeChanges {
         let mut connected = Vec::new();
         for dev in changes.connected {
             let dev_info = match dev {
@@ -42,10 +58,10 @@ impl USBHost {
             };
             connected.push(dev_info);
         }
-        Ok(ProbeChanges {
+        ProbeChanges {
             connected,
             disconnected: changes.disconnected,
-        })
+        }
     }
 
     #[cfg(kmod)]

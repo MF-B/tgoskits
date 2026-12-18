@@ -144,6 +144,14 @@ pub struct TWaiter<C> {
     finished: Arc<FinishedData<C>>,
 }
 
+impl<C> Drop for TWaiter<C> {
+    fn drop(&mut self) {
+        // Detach the old task before the command ring can reuse this slot.
+        self.finished.waker.take();
+        self.finished.taken.store(false, Ordering::Release);
+    }
+}
+
 impl<C> Future for TWaiter<C> {
     type Output = C;
 
@@ -236,5 +244,26 @@ impl<C> FinishedData<C> {
         let value = unsafe { (*self.data.get()).take() };
         self.state.store(SLOT_EMPTY, Ordering::Release);
         value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::task::Waker;
+
+    use super::*;
+
+    #[test]
+    fn command_slot_can_be_reused_after_completion() {
+        let addr = BusAddr(0x1000);
+        let queue = Finished::new(core::iter::once(addr));
+        let mut cx = Context::from_waker(Waker::noop());
+        for value in [1, 2] {
+            queue.clear_finished(addr);
+            let mut waiter = queue.take_waiter(addr);
+            assert_eq!(Pin::new(&mut waiter).poll(&mut cx), Poll::Pending);
+            queue.set_finished(addr, value);
+            assert_eq!(Pin::new(&mut waiter).poll(&mut cx), Poll::Ready(value));
+        }
     }
 }
