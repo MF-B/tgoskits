@@ -12,8 +12,8 @@
 //!   smoltcp handle into the orphan pool.
 //! - `reap_orphans()` runs from the poll path while `SocketSet` is already
 //!   locked.
-//! - Closed sockets are removed immediately; TIME-WAIT and FIN states are kept
-//!   until smoltcp finishes or the maximum linger time expires.
+//! - Pending resets, TIME-WAIT and FIN states are kept until smoltcp
+//!   finishes or the maximum linger time expires.
 //!
 //! # Overflow Policy
 //!
@@ -96,7 +96,7 @@ pub(crate) fn add_orphan(handle: SocketHandle, timestamp: Instant) {
 ///
 /// # Removal Conditions
 ///
-/// - **Closed**: immediate removal (connection fully closed)
+/// - **Closed**: remove once smoltcp has emitted any pending reset
 /// - **TimeWait**: removed after smoltcp timeout (~10s, max 60s)
 /// - **FinWait1/FinWait2/LastAck/Closing**: kept until smoltcp transitions to Closed (max 60s)
 /// - **Unexpected states** (Listen/SynSent/Established): force remove after 60s
@@ -109,14 +109,25 @@ pub(crate) fn add_orphan(handle: SocketHandle, timestamp: Instant) {
 /// connection. Past [`ORPHAN_MAX_SOCKETS`] total entries the oldest orphans of
 /// any state are evicted so the pool cannot exhaust the heap.
 pub(crate) fn reap_orphans(timestamp: Instant, sockets: &mut SocketSet<'_>) {
+    reap_from(&ORPHAN_SOCKETS, timestamp, sockets);
+}
+
+fn reap_from(pool: &Mutex<Vec<OrphanSocket>>, timestamp: Instant, sockets: &mut SocketSet<'_>) {
     let mut removed = Vec::new();
     {
-        let mut orphans = ORPHAN_SOCKETS.lock();
+        let mut orphans = pool.lock();
         orphans.retain(|orphan| {
             let socket = sockets.get_mut::<tcp::Socket>(orphan.handle);
             let state = socket.state();
             let reason = match state {
-                tcp::State::Closed => Some(ReapReason::Closed),
+                // abort() enters Closed before dispatch. The endpoint is cleared
+                // only after a successful RST transmit; retry on backpressure.
+                tcp::State::Closed if socket.remote_endpoint().is_none() => {
+                    Some(ReapReason::Closed)
+                }
+                tcp::State::Closed => orphan
+                    .linger_expired(timestamp)
+                    .then_some(ReapReason::Expired),
                 tcp::State::TimeWait => {
                     // TIME_WAIT should expire naturally (smoltcp default: 10s)
                     // But force cleanup after max linger to prevent leaks
@@ -205,5 +216,60 @@ pub(crate) fn reap_orphans(timestamp: Instant, sockets: &mut SocketSet<'_>) {
             ReapReason::Closed => debug!("Reaped closed orphan socket {}", handle),
             ReapReason::Expired => debug!("Reaped expired orphan socket {}", handle),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use smoltcp::{
+        iface::{Config, Interface, PollResult},
+        phy::{Loopback, Medium},
+        wire::{HardwareAddress, IpCidr, Ipv4Address},
+    };
+
+    use super::*;
+
+    #[test]
+    fn reset_survives_reaping_until_egress() {
+        let now = Instant::from_millis(0);
+        let address = Ipv4Address::new(127, 0, 0, 1);
+        let mut link = Loopback::new(Medium::Ip);
+        let mut iface = Interface::new(Config::new(HardwareAddress::Ip), &mut link, now);
+        iface.update_ip_addrs(|addrs| addrs.push(IpCidr::new(address.into(), 8)).unwrap());
+        let mut sockets = SocketSet::new(vec![]);
+        let mut socket = tcp::Socket::new(
+            tcp::SocketBuffer::new(vec![0; 32]),
+            tcp::SocketBuffer::new(vec![0; 32]),
+        );
+        socket
+            .connect(iface.context(), (address, 32100), 32101)
+            .unwrap();
+        socket.abort();
+        let handle = sockets.add(socket);
+        let pool = Mutex::new(vec![OrphanSocket {
+            handle,
+            orphaned_at: now,
+        }]);
+
+        // Simulate a poll cycle with no available TX token by withholding
+        // egress. The next poll must still be able to send the queued RST.
+        reap_from(&pool, now, &mut sockets);
+        assert!(sockets.iter().any(|(id, _)| id == handle));
+        iface.poll_egress(now, &mut link, &mut sockets);
+        assert!(
+            sockets
+                .get::<tcp::Socket>(handle)
+                .remote_endpoint()
+                .is_none()
+        );
+        assert_eq!(
+            iface.poll_egress(now, &mut link, &mut sockets),
+            PollResult::None
+        );
+        reap_from(&pool, now, &mut sockets);
+        assert_eq!(sockets.iter().count(), 0);
+        assert!(pool.lock().is_empty());
     }
 }

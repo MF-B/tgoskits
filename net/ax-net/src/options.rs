@@ -249,6 +249,15 @@ pub struct Ipv4MulticastMembership {
     pub interface: Ipv4MulticastInterface,
 }
 
+/// Close policy for a TCP socket. Disabling it preserves the saved timeout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Linger {
+    /// Use an abortive close for zero seconds, or wait for a positive timeout.
+    pub enabled: bool,
+    /// Timeout in whole seconds.
+    pub seconds: u32,
+}
+
 define_options! {
     // ---- Socket level options (SO_*) ----
     ReuseAddress(bool),
@@ -258,6 +267,7 @@ define_options! {
     SendBuffer(usize),
     ReceiveBuffer(usize),
     KeepAlive(bool),
+    Linger(Linger),
     SendTimeout(Duration),
     ReceiveTimeout(Duration),
     SendBufferForce(usize),
