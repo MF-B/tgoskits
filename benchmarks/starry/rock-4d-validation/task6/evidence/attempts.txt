@@ -1,0 +1,32 @@
+kernel=A run=root-a exit=1 capture=a-reopen.txt
+before FOUND camera 1e45:8022 /dev/bus/usb/001/004 node=1
+after FOUND camera 1e45:8022 /dev/bus/usb/001/004 node=1
+uart TASK6_FAIL old camera still visible
+
+kernel=A run=root-b exit=1 capture=-
+before FOUND camera 1e45:8022 /dev/bus/usb/001/004 node=1
+after FOUND camera 1e45:8022 /dev/bus/usb/001/004 node=1
+EXIT open2 pid=469 status=256 exit_ms=-1
+uart invalid MJPEG sequence=2
+uart TASK6_FAIL capture failed
+
+kernel=A run=root-plug1 exit=0 capture=a-plug.txt
+before FOUND camera 1e45:8022 /dev/bus/usb/001/005 node=1
+after FOUND camera 1e45:8022 /dev/bus/usb/001/006 node=1
+
+kernel=A run=root-live1 exit=1 capture=a-live.txt
+before FOUND camera 1e45:8022 /dev/bus/usb/001/010 node=1
+after ABSENT camera 1e45:8022
+uart TASK6_FAIL capture or disconnect timeout
+
+kernel=B run=smoke-afterManual exit=0 capture=b-open1.txt
+before FOUND camera 1e45:8022 /dev/bus/usb/001/009 node=1
+after FOUND camera 1e45:8022 /dev/bus/usb/001/009 node=1
+
+kernel=B run=smoke-afterManual2 exit=0 capture=b-open2.txt
+before FOUND camera 1e45:8022 /dev/bus/usb/001/009 node=1
+after FOUND camera 1e45:8022 /dev/bus/usb/001/009 node=1
+
+kernel=B run=root-easy1215153046740live exit=0 capture=b-live.txt
+before FOUND camera 1e45:8022 /dev/bus/usb/001/009 node=1
+after FOUND camera 1e45:8022 /dev/bus/usb/001/010 node=1
