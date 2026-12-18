@@ -29,6 +29,11 @@ const AX_HAL_FEATURE_PROFILES: &[PackageFeatureProfile] = &[PackageFeatureProfil
 
 const AX_DRIVER_FEATURE_PROFILES: &[PackageFeatureProfile] = &[
     PackageFeatureProfile {
+        name: "host-test+rknpu",
+        no_default_features: false,
+        features: &["host-test", "rknpu"],
+    },
+    PackageFeatureProfile {
         name: "host-test+rtc+starfive-jh7110-dwmmc",
         no_default_features: false,
         features: &["host-test", "rtc", "starfive-jh7110-dwmmc"],

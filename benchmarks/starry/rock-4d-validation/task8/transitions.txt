@@ -1,0 +1,98 @@
+RUN initial loop1
+[502.159320 1:21474836537 ax_driver::rknpu::rock4d:472] rknpu opp write rail uv=800000 selector=48
+[502.162939 1:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=800000
+[502.162951 1:21474836537 ax_driver::rknpu::rock4d:481] rknpu opp write clock hz=800000000
+[502.164264 1:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=800000000 uv=800000
+[504.366766 0:21474836537 ax_driver::rknpu::rock4d:481] rknpu opp write clock hz=700000000
+[504.368081 0:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=800000
+[504.368089 0:21474836537 ax_driver::rknpu::rock4d:472] rknpu opp write rail uv=775000 selector=44
+[504.371702 1:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=775000
+OPP t=501.732569667 op=get before=700000000,775000 ret=0 after=700000000,775000
+OPP t=502.821766340 op=get before=800000000,800000 ret=0 after=800000000,800000
+OPP t=505.230576898 op=get before=700000000,775000 ret=0 after=700000000,775000
+RUN initial loop2
+[675.447338 1:21474836537 ax_driver::rknpu::rock4d:472] rknpu opp write rail uv=800000 selector=48
+[675.450960 1:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=800000
+[675.450975 1:21474836537 ax_driver::rknpu::rock4d:481] rknpu opp write clock hz=800000000
+[675.452286 1:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=800000000 uv=800000
+[677.454726 1:21474836537 ax_driver::rknpu::rock4d:481] rknpu opp write clock hz=700000000
+[677.456147 2:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=800000
+[677.456162 2:21474836537 ax_driver::rknpu::rock4d:472] rknpu opp write rail uv=775000 selector=44
+[677.459775 2:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=775000
+OPP t=674.812519217 op=get before=700000000,775000 ret=0 after=700000000,775000
+OPP t=675.894594930 op=get before=800000000,800000 ret=0 after=800000000,800000
+OPP t=678.317348611 op=get before=700000000,775000 ret=0 after=700000000,775000
+RUN initial loop3
+[681.863435 2:21474836537 ax_driver::rknpu::rock4d:472] rknpu opp write rail uv=800000 selector=48
+[681.867055 2:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=800000
+[681.867068 2:21474836537 ax_driver::rknpu::rock4d:481] rknpu opp write clock hz=800000000
+[681.868380 2:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=800000000 uv=800000
+[684.070951 0:21474836537 ax_driver::rknpu::rock4d:481] rknpu opp write clock hz=700000000
+[684.072264 0:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=800000
+[684.072271 0:21474836537 ax_driver::rknpu::rock4d:472] rknpu opp write rail uv=775000 selector=44
+[684.075886 1:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=775000
+OPP t=681.456210327 op=get before=700000000,775000 ret=0 after=700000000,775000
+OPP t=682.550775066 op=get before=800000000,800000 ret=0 after=800000000,800000
+OPP t=684.954625667 op=get before=700000000,775000 ret=0 after=700000000,775000
+OPP t=775.801278882 op=invalid before=700000000,775000 ret=-22 after=700000000,775000
+RUN initial recovery
+[777.518304 0:21474836537 ax_driver::rknpu::rock4d:472] rknpu opp write rail uv=800000 selector=48
+[777.521926 1:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=800000
+[777.521941 1:21474836537 ax_driver::rknpu::rock4d:481] rknpu opp write clock hz=800000000
+[777.523256 1:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=800000000 uv=800000
+[779.525627 0:21474836537 ax_driver::rknpu::rock4d:481] rknpu opp write clock hz=700000000
+[779.526939 0:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=800000
+[779.526947 0:21474836537 ax_driver::rknpu::rock4d:472] rknpu opp write rail uv=775000 selector=44
+[779.530563 1:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=775000
+OPP t=776.873673805 op=get before=700000000,775000 ret=0 after=700000000,775000
+OPP t=777.957981700 op=get before=800000000,800000 ret=0 after=800000000,800000
+OPP t=780.385690154 op=get before=700000000,775000 ret=0 after=700000000,775000
+RUN repeat loop1
+[2159.377903 0:21474836537 ax_driver::rknpu::rock4d:472] rknpu opp write rail uv=800000 selector=48
+[2159.381520 1:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=800000
+[2159.381535 1:21474836537 ax_driver::rknpu::rock4d:481] rknpu opp write clock hz=800000000
+[2159.382850 1:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=800000000 uv=800000
+[2161.585417 0:21474836537 ax_driver::rknpu::rock4d:481] rknpu opp write clock hz=700000000
+[2161.586728 0:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=800000
+[2161.586735 0:21474836537 ax_driver::rknpu::rock4d:472] rknpu opp write rail uv=775000 selector=44
+[2161.590349 1:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=775000
+OPP t=2158.950023613 op=get before=700000000,775000 ret=0 after=700000000,775000
+OPP t=2160.043868845 op=get before=800000000,800000 ret=0 after=800000000,800000
+OPP t=2162.447627938 op=get before=700000000,775000 ret=0 after=700000000,775000
+RUN repeat loop2
+[2164.093192 0:21474836537 ax_driver::rknpu::rock4d:472] rknpu opp write rail uv=800000 selector=48
+[2164.096813 1:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=800000
+[2164.096830 1:21474836537 ax_driver::rknpu::rock4d:481] rknpu opp write clock hz=800000000
+[2164.098144 1:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=800000000 uv=800000
+[2167.601805 0:21474836537 ax_driver::rknpu::rock4d:481] rknpu opp write clock hz=700000000
+[2167.603117 0:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=800000
+[2167.603125 0:21474836537 ax_driver::rknpu::rock4d:472] rknpu opp write rail uv=775000 selector=44
+[2167.606750 2:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=775000
+OPP t=2163.619867396 op=get before=700000000,775000 ret=0 after=700000000,775000
+OPP t=2165.228367431 op=get before=800000000,800000 ret=0 after=800000000,800000
+OPP t=2168.487007835 op=get before=700000000,775000 ret=0 after=700000000,775000
+RUN repeat loop3
+[2170.009723 1:21474836537 ax_driver::rknpu::rock4d:472] rknpu opp write rail uv=800000 selector=48
+[2170.013349 1:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=800000
+[2170.013372 1:21474836537 ax_driver::rknpu::rock4d:481] rknpu opp write clock hz=800000000
+[2170.014693 1:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=800000000 uv=800000
+[2173.618663 0:21474836537 ax_driver::rknpu::rock4d:481] rknpu opp write clock hz=700000000
+[2173.619975 0:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=800000
+[2173.619983 0:21474836537 ax_driver::rknpu::rock4d:472] rknpu opp write rail uv=775000 selector=44
+[2173.623598 1:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=775000
+OPP t=2169.615011622 op=get before=700000000,775000 ret=0 after=700000000,775000
+OPP t=2171.138094831 op=get before=800000000,800000 ret=0 after=800000000,800000
+OPP t=2174.456641067 op=get before=700000000,775000 ret=0 after=700000000,775000
+OPP t=2175.602615971 op=invalid before=700000000,775000 ret=-22 after=700000000,775000
+RUN repeat recovery
+[2176.126429 2:21474836537 ax_driver::rknpu::rock4d:472] rknpu opp write rail uv=800000 selector=48
+[2176.130065 2:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=800000
+[2176.130081 2:21474836537 ax_driver::rknpu::rock4d:481] rknpu opp write clock hz=800000000
+[2176.131402 2:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=800000000 uv=800000
+[2179.735352 0:21474836537 ax_driver::rknpu::rock4d:481] rknpu opp write clock hz=700000000
+[2179.736664 0:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=800000
+[2179.736672 0:21474836537 ax_driver::rknpu::rock4d:472] rknpu opp write rail uv=775000 selector=44
+[2179.740288 2:21474836537 ax_driver::rknpu::power:37] rknpu opp readback hz=700000000 uv=775000
+OPP t=2175.682620552 op=get before=700000000,775000 ret=0 after=700000000,775000
+OPP t=2177.284504708 op=get before=800000000,800000 ret=0 after=800000000,800000
+OPP t=2180.564755982 op=get before=700000000,775000 ret=0 after=700000000,775000

@@ -30,6 +30,10 @@ use rockchip_npu::{
 
 use crate::mmio::iomap;
 
+#[cfg(any(target_arch = "aarch64", test))]
+mod power;
+#[cfg(target_arch = "aarch64")]
+pub use power::GovernorWorker;
 #[cfg(target_arch = "aarch64")]
 mod rock4d;
 
@@ -251,6 +255,8 @@ pub struct Admission {
 }
 
 struct RknpuRuntime {
+    #[cfg(target_arch = "aarch64")]
+    meter: Option<Arc<power::Meter>>,
     name: &'static str,
     rknpu_type: RknpuType,
     hw_version: u32,
@@ -381,6 +387,8 @@ impl RknpuRuntime {
             scheduler: RawSpinLock::new(CoreSchedulerState::new()),
             core_slots,
             resets,
+            #[cfg(target_arch = "aarch64")]
+            meter: None,
             telemetry: TelemetryCounters::new(),
         })
     }
@@ -399,6 +407,10 @@ impl RknpuRuntime {
 
     fn quarantine(&self) {
         self.state.store(DEVICE_QUARANTINED, Ordering::Release);
+        #[cfg(target_arch = "aarch64")]
+        if let Some(meter) = &self.meter {
+            meter.quarantine();
+        }
     }
 
     fn normalize_requested_mask(&self, requested_mask: u32) -> Result<u32, Error> {
@@ -694,6 +706,14 @@ impl RknpuRuntime {
             metrics,
         )?;
         let acquired_mask = lease.acquired_mask;
+        // Charge the actual assignment after admission, not queue wait or
+        // the user's AUTO mask. This guard drops before the core lease.
+        #[cfg(target_arch = "aarch64")]
+        let _execution = self
+            .meter
+            .as_ref()
+            .map(|meter| meter.begin(acquired_mask))
+            .transpose()?;
         let mut core_refs = lease.cores_mut();
         let mut clock_fn = clock;
         let mut wait_hook = |iters: u64| {
@@ -756,8 +776,14 @@ fn detect_rknpu_type(info: &FdtInfo<'_>) -> Result<RknpuType, OnProbeError> {
 fn probe(probe: ProbeFdt<'_>) -> Result<(), OnProbeError> {
     let (info, plat_dev) = probe.into_parts();
     let rknpu_type = detect_rknpu_type(&info)?;
+    #[cfg(target_arch = "aarch64")]
+    let mut power = None;
     let resets = match rknpu_type {
-        RknpuType::Rk3576 => prepare_rk3576(&info)?,
+        RknpuType::Rk3576 => prepare_rk3576(
+            &info,
+            #[cfg(target_arch = "aarch64")]
+            &mut power,
+        )?,
         RknpuType::Rk3588 => {
             prepare_resources(&info)?;
             configure_fixed_clock(&info)?;
@@ -820,6 +846,15 @@ fn probe(probe: ProbeFdt<'_>) -> Result<(), OnProbeError> {
             "failed to build {rknpu_type:?} NPU runtime: {error}"
         ))
     })?;
+    #[cfg(target_arch = "aarch64")]
+    let runtime = {
+        let mut runtime = runtime;
+        if let Some(control) = power {
+            runtime.meter = Some(Arc::clone(&control.meter));
+            plat_dev.register(control);
+        }
+        runtime
+    };
     plat_dev.register(RknpuDevice {
         runtime: Arc::new(runtime),
     });
@@ -827,7 +862,10 @@ fn probe(probe: ProbeFdt<'_>) -> Result<(), OnProbeError> {
     Ok(())
 }
 
-fn prepare_rk3576(info: &FdtInfo<'_>) -> Result<Vec<ResetLine>, OnProbeError> {
+fn prepare_rk3576(
+    info: &FdtInfo<'_>,
+    #[cfg(target_arch = "aarch64")] power: &mut Option<rock4d::Power>,
+) -> Result<Vec<ResetLine>, OnProbeError> {
     // The firmware supplies the boot-on rail. Apply the DT's DSU clock and
     // enable the bus clocks before releasing the power domains and resets.
     info.prepare_resources(
@@ -858,7 +896,9 @@ fn prepare_rk3576(info: &FdtInfo<'_>) -> Result<Vec<ResetLine>, OnProbeError> {
     }
     info!("RK3576 NPU startup clock: {rate} Hz ({NPU_CLOCK_NAME})");
     #[cfg(target_arch = "aarch64")]
-    rock4d::configure_fixed_rate(info.node, clock, rate)?;
+    {
+        *power = rock4d::configure_fixed_rate(info.node, clock, rate)?;
+    }
     Ok(resets)
 }
 
@@ -1059,9 +1099,24 @@ pub fn mem_map_offset(handle: u32) -> Result<u64, Error> {
     })
 }
 
+/// Dispatch an action without bypassing paired frequency and voltage checks.
 pub fn action(flags: RknpuAction) -> Result<u32, Error> {
     let runtime = get_runtime()?;
     runtime.ensure_operational()?;
+    if matches!(flags, RknpuAction::SetFreq | RknpuAction::SetVolt) {
+        return Err(Error::NotSupported);
+    }
+    #[cfg(target_arch = "aarch64")]
+    if matches!(flags, RknpuAction::GetFreq | RknpuAction::GetVolt)
+        && let Some(control) = rdrive::get_one::<rock4d::Power>()
+    {
+        let point = control.lock().map_err(|_| Error::NotFound)?.read()?;
+        return Ok(if flags == RknpuAction::GetFreq {
+            point.hz
+        } else {
+            point.uv
+        });
+    }
     run_action(
         runtime.hw_version,
         &runtime.data,
@@ -1069,6 +1124,31 @@ pub fn action(flags: RknpuAction) -> Result<u32, Error> {
         flags,
     )
     .map_err(|_| Error::InvalidData)
+}
+
+/// Enable or reconfigure paired voltage and frequency scaling in task context.
+/// The authorized caller must start an asynchronous worker that owns the token
+/// until it exits. A failed spawn must not leave a runnable task.
+#[cfg(target_arch = "aarch64")]
+pub fn request_power(
+    hz: u32,
+    spawn: impl FnOnce(GovernorWorker) -> Result<(), Error>,
+) -> Result<u32, Error> {
+    rdrive::get_one::<rock4d::Power>()
+        .ok_or(Error::NotSupported)?
+        .lock()
+        .map_err(|_| Error::NotFound)?
+        .request(hz, spawn)
+}
+
+/// Sample in task context. Stop and drop the worker token on any error.
+#[cfg(target_arch = "aarch64")]
+pub fn poll_power(worker: &GovernorWorker) -> Result<(), Error> {
+    rdrive::get_one::<rock4d::Power>()
+        .ok_or(Error::NotFound)?
+        .lock()
+        .map_err(|_| Error::NotFound)?
+        .poll(worker)
 }
 
 fn with_gem<F, R>(f: F) -> Result<R, Error>

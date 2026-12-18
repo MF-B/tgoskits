@@ -12,7 +12,10 @@ use rdrive::probe::{
     },
 };
 
-use super::NPU_SUPPLY;
+use super::{
+    Error, NPU_SUPPLY,
+    power::{ACTIVE, Governor, Hardware, IDLE, Point},
+};
 use crate::soc::rockchip::polled_i2c::Rk3xI2c;
 
 const FIXED_HZ: u64 = 800_000_000;
@@ -23,13 +26,13 @@ pub(super) fn configure_fixed_rate(
     npu: NodeType<'_>,
     clock: &ClockLine,
     boot_rate: u64,
-) -> Result<(), OnProbeError> {
+) -> Result<Option<Power>, OnProbeError> {
     let fdt = rdrive::fdt_ref().ok_or_else(|| OnProbeError::other("ROCK 4D FDT unavailable"))?;
     if !fdt
         .get_by_path("/")
         .is_some_and(|root| compatible(root, "radxa,rock-4d"))
     {
-        return Ok(());
+        return Ok(None);
     }
     if boot_rate != BOOT_HZ {
         return Err(OnProbeError::other(format!(
@@ -37,18 +40,18 @@ pub(super) fn configure_fixed_rate(
              Hz"
         )));
     }
-    let voltage = match prepare_working_point(fdt, npu) {
+    let (voltage, power) = match prepare_working_point(fdt, npu, clock) {
         Ok(voltage) => voltage,
         Err(error) => {
             warn!("ROCK 4D NPU retaining {boot_rate} Hz: {error}");
-            return Ok(());
+            return Ok(None);
         }
     };
     let request = clock.set_rate(FIXED_HZ);
     let actual = clock.rate()?;
     if actual == FIXED_HZ && request.is_ok() {
         info!("ROCK 4D NPU fixed clock: {actual} Hz, RK806 rail: {voltage} uV");
-        return Ok(());
+        return Ok(power);
     }
     if actual != boot_rate {
         clock.set_rate(boot_rate)?;
@@ -63,10 +66,14 @@ pub(super) fn configure_fixed_rate(
         "ROCK 4D NPU retaining {boot_rate} Hz after {FIXED_HZ} Hz request: {request:?}, read \
          {actual} Hz"
     );
-    Ok(())
+    Ok(None)
 }
 
-fn prepare_working_point(fdt: &Fdt, npu: NodeType<'_>) -> Result<u32, OnProbeError> {
+fn prepare_working_point(
+    fdt: &Fdt,
+    npu: NodeType<'_>,
+    clock: &ClockLine,
+) -> Result<(u32, Option<Power>), OnProbeError> {
     let table = referenced(fdt, npu, "operating-points-v2")?;
     let spec = otp_cell(fdt, table, "specification_serial_number")?;
     let calibration = otp_cell(fdt, table, "opp-info")?;
@@ -120,12 +127,12 @@ fn prepare_working_point(fdt: &Fdt, npu: NodeType<'_>) -> Result<u32, OnProbeErr
     let maximum = voltages
         .nth(1)
         .ok_or_else(|| OnProbeError::other("NPU OPP maximum voltage missing"))?;
-    let target = calibrated_voltage(voltage, maximum, calibration);
+    let target = calibrated_voltage(FIXED_HZ, voltage, maximum, calibration);
 
     let grf = mmio(referenced(fdt, table, "rockchip,grf")?, 0x14)?;
     enable_read_margin_clock(table)?;
     let rail = referenced(fdt, npu, NPU_SUPPLY)?;
-    let actual = set_rail_voltage(fdt, rail, target, maximum)?;
+    let (actual, boot_uv, i2c) = set_rail_voltage(fdt, rail, target, maximum)?;
     let margin = table
         .as_node()
         .get_property("volt-mem-read-margin")
@@ -151,7 +158,26 @@ fn prepare_working_point(fdt: &Fdt, npu: NodeType<'_>) -> Result<u32, OnProbeErr
         "ROCK 4D NPU OTP specification {specification:#04x}, bin {bin}, SRAM read margin \
          {read_margin}"
     );
-    Ok(actual)
+    let power = if specification == 1
+        && bin == 0
+        && read_margin == 2
+        && actual == ACTIVE.uv
+        && boot_uv <= IDLE.uv
+        && supports_pair(table, rail, calibration)
+    {
+        info!("rknpu qualified OPPs 700 MHz/775 mV and 800 MHz/800 mV");
+        Some(Governor::new(
+            Board {
+                clock: clock.clone(),
+                i2c,
+                grf,
+            },
+            axklib::time::monotonic_nanos,
+        ))
+    } else {
+        None
+    };
+    Ok((actual, power))
 }
 
 fn enable_read_margin_clock(table: NodeType<'_>) -> Result<(), OnProbeError> {
@@ -168,14 +194,8 @@ fn set_rail_voltage(
     rail: NodeType<'_>,
     target: u32,
     maximum: u32,
-) -> Result<u32, OnProbeError> {
+) -> Result<(u32, u32, Rk3xI2c), OnProbeError> {
     const RK806_CHIP_NAME: u8 = 0x5a;
-    const RK806_POWER_EN0: u8 = 0x00;
-    const RK806_BUCK2_ON_VSEL: u8 = 0x1b;
-    const RK806_BUCK2_CONTROL: u8 = 0x64;
-    const STEP_UV: u32 = 6_250;
-    const BASE_UV: u32 = 500_000;
-
     if rail.name() != "DCDC_REG2" {
         return Err(OnProbeError::other(
             "ROCK 4D NPU supply is not the RK806 NPU buck",
@@ -231,7 +251,7 @@ fn set_rail_voltage(
         .map_err(|_| OnProbeError::other("ROCK 4D I2C pinctrl busy"))?
         .apply_fdt_default_state(fdt, controller.as_node())
         .map_err(|error| OnProbeError::other(format!("ROCK 4D I2C pinctrl: {error:?}")))?;
-    // This boot-time probe owns the dedicated I2C1; other buses use their own drivers.
+    // The probe hands the dedicated I2C1 controller to the qualified NPU device.
     let mut i2c = Rk3xI2c::new(mmio(controller, 0x220)?, input_hz, 100_000, 1000, 300)
         .map_err(|error| OnProbeError::other(format!("ROCK 4D PMIC I2C setup: {error:?}")))?;
     let address = address as u8;
@@ -278,13 +298,13 @@ fn set_rail_voltage(
         )));
     }
     info!("ROCK 4D NPU RK806 selector: {before} uV -> {actual} uV");
-    Ok(actual)
+    Ok((actual, before, i2c))
 }
 
-fn calibrated_voltage(base: u32, maximum: u32, data: [u8; 6]) -> u32 {
+fn calibrated_voltage(hz: u64, base: u32, maximum: u32, data: [u8; 6]) -> u32 {
     let minimum_mhz = u64::from(u16::from_le_bytes([data[0], data[1]]));
     let maximum_mhz = u64::from(u16::from_le_bytes([data[2], data[3]]));
-    if (minimum_mhz..=maximum_mhz).contains(&(FIXED_HZ / 1_000_000)) {
+    if (minimum_mhz..=maximum_mhz).contains(&(hz / 1_000_000)) {
         base.saturating_add(u32::from(data[4]) * 1000).min(maximum)
     } else {
         base
@@ -388,4 +408,146 @@ fn mmio(node: NodeType<'_>, minimum: u64) -> Result<MmioRaw, OnProbeError> {
         })?;
     ioremap_raw(MmioAddr::from(reg.address), minimum as usize)
         .map_err(|error| OnProbeError::other(format!("{} MMIO mapping: {error:?}", node.name())))
+}
+
+const ADDRESS: u8 = 0x23;
+const RK806_POWER_EN0: u8 = 0x00;
+const RK806_BUCK2_ON_VSEL: u8 = 0x1b;
+const RK806_BUCK2_CONTROL: u8 = 0x64;
+const STEP_UV: u32 = 6_250;
+const BASE_UV: u32 = 500_000;
+
+// This control endpoint owns the shared RK806 rail and I2C1. The NPU
+// submission endpoint shares only the short-lived per-core load meter.
+pub(super) type Power = Governor<Board>;
+
+impl rdrive::DriverGeneric for Power {
+    fn name(&self) -> &str {
+        "rock4d-npu-power"
+    }
+}
+
+pub(super) struct Board {
+    clock: ClockLine,
+    i2c: Rk3xI2c,
+    grf: MmioRaw,
+}
+
+impl Board {
+    fn read_reg(&mut self, reg: u8) -> Result<u8, Error> {
+        let mut byte = [0];
+        self.i2c
+            .read_regs(ADDRESS, reg, &mut byte)
+            .map_err(|_| Error::InvalidData)?;
+        Ok(byte[0])
+    }
+}
+
+impl Hardware for Board {
+    fn read(&mut self) -> Result<Point, Error> {
+        if self.read_reg(RK806_POWER_EN0)? & 2 == 0
+            || self.read_reg(RK806_BUCK2_CONTROL)? & 0xf0 != 0
+            || [(0x08, 0x1c), (0x0c, 0x3c), (0x10, 0x1c)]
+                .iter()
+                .any(|&(offset, mask)| self.grf.read::<u32>(offset) & mask != 2 << 2)
+        {
+            return Err(Error::InvalidData);
+        }
+        let selector = self.read_reg(RK806_BUCK2_ON_VSEL)?;
+        let hz = self.clock.rate().map_err(|_| Error::InvalidData)?;
+        Ok(Point {
+            hz: u32::try_from(hz).map_err(|_| Error::InvalidData)?,
+            uv: BASE_UV + u32::from(selector) * STEP_UV,
+        })
+    }
+
+    fn set_voltage(&mut self, uv: u32) -> Result<(), Error> {
+        if uv != IDLE.uv && uv != ACTIVE.uv {
+            return Err(Error::InvalidData);
+        }
+        let selector = ((uv - BASE_UV) / STEP_UV) as u8;
+        info!("rknpu opp write rail uv={uv} selector={selector}");
+        self.i2c
+            .write_regs(ADDRESS, RK806_BUCK2_ON_VSEL, &[selector])
+            .map_err(|_| Error::InvalidData)?;
+        busy_wait(Duration::from_millis(2));
+        Ok(())
+    }
+
+    fn set_rate(&mut self, hz: u32) -> Result<(), Error> {
+        info!("rknpu opp write clock hz={hz}");
+        self.clock
+            .set_rate(u64::from(hz))
+            .map_err(|_| Error::InvalidData)
+    }
+}
+
+// These two OPPs share SRAM read margin 2. Require the whole voltage-grade
+// mask, the cold floor, and the most conservative DT target at each rate.
+// An unqualified board stays on its original fixed-rate path.
+fn supports_pair(table: NodeType<'_>, rail: NodeType<'_>, calibration: [u8; 6]) -> bool {
+    let Ok(cold) = property_u32(table, "rockchip,low-temp-min-volt") else {
+        return false;
+    };
+    let Ok(minimum) = property_u32(rail, "regulator-min-microvolt") else {
+        return false;
+    };
+    let Ok(maximum) = property_u32(rail, "regulator-max-microvolt") else {
+        return false;
+    };
+    [IDLE, ACTIVE].into_iter().all(|point| {
+        if !(minimum.max(cold)..=maximum).contains(&point.uv) {
+            return false;
+        }
+        let Some(opp) = child_nodes(table).into_iter().find(|node| {
+            node.as_node()
+                .get_property("opp-hz")
+                .and_then(|p| p.get_u64())
+                == Some(u64::from(point.hz))
+        }) else {
+            return false;
+        };
+        let Some(hw) = opp.as_node().get_property("opp-supported-hw") else {
+            return false;
+        };
+        let mut hw = hw.get_u32_iter();
+        if !hw.next().is_some_and(|value| value & 1 != 0) || hw.next() != Some(0xffff) {
+            return false;
+        }
+        let mut conservative = 0;
+        for grade in 0..=16 {
+            let key = if grade == 0 {
+                alloc::string::String::from("opp-microvolt")
+            } else {
+                format!("opp-microvolt-L{}", grade - 1)
+            };
+            let Some(prop) = opp.as_node().get_property(&key) else {
+                if grade == 0 {
+                    return false;
+                }
+                continue;
+            };
+            let mut cells = prop.get_u32_iter();
+            let (Some(base), Some(lo), Some(hi)) = (cells.next(), cells.next(), cells.next())
+            else {
+                return false;
+            };
+            if !(lo..=hi).contains(&point.uv) || base > point.uv {
+                return false;
+            }
+            conservative = conservative.max(calibrated_voltage(
+                u64::from(point.hz),
+                base,
+                hi,
+                calibration,
+            ));
+        }
+        let Some(margin) = table.as_node().get_property("volt-mem-read-margin") else {
+            return false;
+        };
+        let mut pairs = margin.get_u32_iter();
+        let rm = core::iter::from_fn(|| Some((pairs.next()?, pairs.next()?)))
+            .find_map(|(uv, rm)| (point.uv >= uv).then_some(rm));
+        conservative == point.uv && rm == Some(2)
+    })
 }
