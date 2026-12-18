@@ -17,7 +17,7 @@ use alloc::{boxed::Box, collections::btree_map::BTreeMap};
 
 use dwc::Dwc;
 pub use dwc::{
-    DwcNewParams, DwcParams, NamedResetLine, ResetLine, UdphyParam, Usb2PhyParam,
+    DwcNewParams, DwcParams, DwcPhy, NamedResetLine, ResetLine, UdphyParam, Usb2PhyParam,
     UsbPhyInterfaceMode, usb2phy::Usb2PhyPortId,
 };
 use dwc2::Dwc2;

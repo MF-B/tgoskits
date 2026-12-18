@@ -97,7 +97,7 @@ enum SubmittedTdKind {
 enum ReclaimTarget {
     Normal(TransferId),
     Control(ControlTd),
-    Iso,
+    Iso(TransferId),
 }
 
 #[derive(Clone, Copy)]
@@ -413,6 +413,7 @@ impl Endpoint {
         &mut self,
         id: RequestId,
         request_id: EndpointRequestId,
+        mut tail: Option<TransferEvent>,
     ) -> Option<Result<TransferCompletion, TransferError>> {
         let packet_count = self.iso_packet_count(request_id)?;
         for index in 0..packet_count {
@@ -421,7 +422,12 @@ impl Endpoint {
             }
             let (packet_trb, requested) = self.iso_packet_info(request_id, index)?;
 
-            let Some(event) = self.ring.get_finished(packet_trb.0) else {
+            let ready = if index + 1 == packet_count {
+                tail.take()
+            } else {
+                self.ring.get_finished(packet_trb.0)
+            };
+            let Some(event) = ready else {
                 continue;
             };
             let actual = match iso_packet_actual_length(requested, event) {
@@ -873,7 +879,7 @@ impl EndpointOp for Endpoint {
         let target = match &self.inflight.get(&request_id)?.kind {
             SubmittedTdKind::Normal { completion_trb } => ReclaimTarget::Normal(*completion_trb),
             SubmittedTdKind::Control(control_td) => ReclaimTarget::Control(*control_td),
-            SubmittedTdKind::Iso { .. } => ReclaimTarget::Iso,
+            SubmittedTdKind::Iso { packets } => ReclaimTarget::Iso(packets.last()?.trb),
         };
         match target {
             ReclaimTarget::Normal(completion_trb) => {
@@ -886,7 +892,13 @@ impl EndpointOp for Endpoint {
             ReclaimTarget::Control(control_td) => {
                 self.reclaim_control_request(id, request_id, control_td)
             }
-            ReclaimTarget::Iso => self.reclaim_iso_request(id, request_id),
+            ReclaimTarget::Iso(last) => {
+                // The event loop publishes completions in ring order. Seeing the tail after
+                // scanning an empty earlier slot would turn a racing completion
+                // into MissedService. Snapshot it first and process it last.
+                let tail = self.ring.get_finished(last.0);
+                self.reclaim_iso_request(id, request_id, tail)
+            }
         }
     }
 
@@ -1215,6 +1227,79 @@ mod tests {
             CommandRing::new(DmaDirection::Bidirectional, &kernel, registers).unwrap();
         let endpoint = Endpoint::new(slot_id, Dci::from(2), &kernel, bell, command_ring).unwrap();
         (mmio, endpoint)
+    }
+
+    #[test]
+    fn iso_reclaim_uses_a_single_tail_snapshot() {
+        let _guard = TEST_ENDPOINT_LOCK.lock().unwrap();
+        let (_mmio, mut endpoint) = test_endpoint();
+        for lengths in [&[512][..], &[512, 512][..]] {
+            let mut payload = vec![0; lengths.iter().sum()];
+            let id = endpoint
+                .submit_request(TransferRequest::iso_in(&mut payload, lengths))
+                .unwrap();
+            let private = Endpoint::private_request_id(id);
+            let (last, _) = endpoint
+                .iso_packet_info(private, lengths.len() - 1)
+                .unwrap();
+            let snapshot = endpoint.ring.get_finished(last.0);
+            assert!(snapshot.is_none());
+
+            // IRQ publishes the batch after this poll's snapshot. The last
+            // packet must remain queued until we can revisit earlier slots.
+            for i in 0..lengths.len() {
+                let (trb, _) = endpoint.iso_packet_info(private, i).unwrap();
+                let event = TransferEvent::try_from([
+                    0,
+                    0,
+                    (CompletionCode::Success as u32) << 24,
+                    32 << 10,
+                ])
+                .unwrap();
+                endpoint.ring.finished_handle().set_finished(trb.0, event);
+            }
+            assert!(
+                endpoint
+                    .reclaim_iso_request(id, private, snapshot)
+                    .is_none()
+            );
+            let completed = endpoint.reclaim_request(id).unwrap().unwrap();
+            assert_eq!(completed.actual_length, payload.len());
+            assert!(
+                completed
+                    .iso_packets
+                    .iter()
+                    .all(|p| p.status == TransferStatus::Completed)
+            );
+            assert!(endpoint.reclaim_request(id).is_none());
+        }
+    }
+
+    #[test]
+    fn iso_earlier_stall_takes_priority_over_ready_tail() {
+        let _guard = TEST_ENDPOINT_LOCK.lock().unwrap();
+        let (_mmio, mut endpoint) = test_endpoint();
+        let mut payload = [0; 128];
+        let id = endpoint
+            .submit_request(TransferRequest::iso_in(&mut payload, &[64, 64]))
+            .unwrap();
+        let private = Endpoint::private_request_id(id);
+        for (i, code) in [CompletionCode::StallError, CompletionCode::Success]
+            .into_iter()
+            .enumerate()
+        {
+            let (trb, _) = endpoint.iso_packet_info(private, i).unwrap();
+            let event = TransferEvent::try_from([0, 0, (code as u32) << 24, 32 << 10]).unwrap();
+            endpoint.ring.finished_handle().set_finished(trb.0, event);
+        }
+        assert!(matches!(
+            endpoint.reclaim_request(id),
+            Some(Err(TransferError::Stall))
+        ));
+        assert!(endpoint.halted.load(Ordering::Acquire));
+        assert!(endpoint.reclaim_request(id).is_none());
+        assert!(endpoint.trb_to_request.is_empty());
+        assert_eq!(endpoint.outstanding_trbs, 0);
     }
 
     #[test]

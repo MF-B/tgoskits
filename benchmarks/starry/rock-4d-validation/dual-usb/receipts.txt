@@ -1,0 +1,129 @@
+ROCK 4D with UVC + ESP32-C3, kernel e49ee2bb8
+Excerpts from the serial console. ANSI escapes and unrelated lines removed.
+
+[trial-usb3 / enumeration]
+[ 28.336067 4:8589934638 crab_usb::backend::kmod::xhci::device:155] xHCI slot 1: 1e45:8022 High
+[ 28.393348 5:8589934638 crab_usb::backend::kmod::xhci::device:155] xHCI slot 1: 1a40:0101 High
+[ 28.671668 1:8589934638 crab_usb::backend::kmod::xhci::device:155] xHCI slot 2: 303a:1001 Full
+
+[usb3-sync-endpoints / 1 open(s), 6 replies]
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=186998 elapsed_ms=3
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=187251 elapsed_ms=7
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=187508 elapsed_ms=4
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=187762 elapsed_ms=7
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=188019 elapsed_ms=7
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=188276 elapsed_ms=6
+PASS ESP32 stationary GET_STATUS
+
+[usb3-reopen / 10 open(s), 10 replies]
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=195481 elapsed_ms=5
+PASS ESP32 stationary GET_STATUS
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=195620 elapsed_ms=6
+PASS ESP32 stationary GET_STATUS
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=195760 elapsed_ms=5
+PASS ESP32 stationary GET_STATUS
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=195899 elapsed_ms=5
+PASS ESP32 stationary GET_STATUS
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=196040 elapsed_ms=5
+PASS ESP32 stationary GET_STATUS
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=196176 elapsed_ms=5
+PASS ESP32 stationary GET_STATUS
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=196314 elapsed_ms=5
+PASS ESP32 stationary GET_STATUS
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=196452 elapsed_ms=5
+PASS ESP32 stationary GET_STATUS
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=196591 elapsed_ms=5
+PASS ESP32 stationary GET_STATUS
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=196730 elapsed_ms=5
+PASS ESP32 stationary GET_STATUS
+
+[verify-direct / concurrent camera and stationary CDC queries, summary]
+both2 PASS camera 72 Twist 74 sample_ms 7653 stationary 5 elapsed_ms [6, 5, 5, 5, 7]
+both3 PASS camera 72 Twist 74 sample_ms 7702 stationary 5 elapsed_ms [3, 6, 5, 6, 5]
+both4 PASS camera 72 Twist 74 sample_ms 7618 stationary 5 elapsed_ms [6, 3, 6, 3, 6]
+cardlive1 PASS camera 72 Twist 74 sample_ms 7742 stationary 5 elapsed_ms [6, 5, 4, 5, 5]
+guardlive1 PASS camera 72 Twist 74 sample_ms 7731 stationary 5 elapsed_ms [5, 5, 3, 5, 5]
+guardlive2 PASS camera 72 Twist 74 sample_ms 7697 stationary 5 elapsed_ms [5, 7, 5, 5, 6]
+PASS 432 live frames in six stationary runs. Guard firmware: 144 frames, 10/10 status queries, no wheel-motion evidence.

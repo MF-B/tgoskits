@@ -1,0 +1,77 @@
+[dual before]
+FOUND camera 1e45:8022 /dev/bus/usb/001/002 node=1
+FOUND hub 1a40:0101 /dev/bus/usb/002/002 node=1
+FOUND esp 303a:1001 /dev/bus/usb/002/005 node=1
+PATH_BUS separate-from-hub (confirm wiring with xHCI log)
+/dev/bus/usb/001:
+total 0
+crw-rw-rw-    1 root     root      189,   0 Jan  1 00:00 001
+crw-rw-rw-    1 root     root      189,   1 Jan  1 00:00 002
+
+/dev/bus/usb/002:
+total 0
+crw-rw-rw-    1 root     root      189, 128 Jan  1 00:00 001
+crw-rw-rw-    1 root     root      189, 129 Jan  1 00:00 002
+crw-rw-rw-    1 root     root      189, 131 Jan  1 00:00 004
+crw-rw-rw-    1 root     root      189, 132 Jan  1 00:00 005
+
+[dual after]
+FOUND camera 1e45:8022 /dev/bus/usb/001/002 node=1
+FOUND hub 1a40:0101 /dev/bus/usb/002/002 node=1
+FOUND esp 303a:1001 /dev/bus/usb/002/008 node=1
+PATH_BUS separate-from-hub (confirm wiring with xHCI log)
+/dev/bus/usb/001:
+total 0
+crw-rw-rw-    1 root     root      189,   0 Jan  1 00:00 001
+crw-rw-rw-    1 root     root      189,   1 Jan  1 00:00 002
+
+/dev/bus/usb/002:
+total 0
+crw-rw-rw-    1 root     root      189, 128 Jan  1 00:00 001
+crw-rw-rw-    1 root     root      189, 129 Jan  1 00:00 002
+crw-rw-rw-    1 root     root      189, 131 Jan  1 00:00 004
+crw-rw-rw-    1 root     root      189, 135 Jan  1 00:00 008
+
+[root before]
+FOUND camera 1e45:8022 /dev/bus/usb/001/002 node=1
+FOUND hub 1a40:0101 /dev/bus/usb/002/002 node=1
+FOUND esp 303a:1001 /dev/bus/usb/002/008 node=1
+PATH_BUS separate-from-hub (confirm wiring with xHCI log)
+/dev/bus/usb/001:
+total 0
+crw-rw-rw-    1 root     root      189,   0 Jan  1 00:00 001
+crw-rw-rw-    1 root     root      189,   1 Jan  1 00:00 002
+
+/dev/bus/usb/002:
+total 0
+crw-rw-rw-    1 root     root      189, 128 Jan  1 00:00 001
+crw-rw-rw-    1 root     root      189, 129 Jan  1 00:00 002
+crw-rw-rw-    1 root     root      189, 131 Jan  1 00:00 004
+crw-rw-rw-    1 root     root      189, 135 Jan  1 00:00 008
+
+[root after]
+FOUND camera 1e45:8022 /dev/bus/usb/001/003 node=1
+FOUND hub 1a40:0101 /dev/bus/usb/002/002 node=1
+FOUND esp 303a:1001 /dev/bus/usb/002/008 node=1
+PATH_BUS separate-from-hub (confirm wiring with xHCI log)
+/dev/bus/usb/001:
+total 0
+crw-rw-rw-    1 root     root      189,   0 Jan  1 00:00 001
+crw-rw-rw-    1 root     root      189,   2 Jan  1 00:00 003
+
+/dev/bus/usb/002:
+total 0
+crw-rw-rw-    1 root     root      189, 128 Jan  1 00:00 001
+crw-rw-rw-    1 root     root      189, 129 Jan  1 00:00 002
+crw-rw-rw-    1 root     root      189, 131 Jan  1 00:00 004
+crw-rw-rw-    1 root     root      189, 135 Jan  1 00:00 008
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/003 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/004 a69c:8d80
+USB /dev/bus/usb/002/008 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=756786 elapsed_ms=9
+PASS ESP32 stationary GET_STATUS

@@ -16,7 +16,10 @@ use usb_if::{
     transfer::{Recipient, Request, RequestType},
 };
 
-use super::{HubOp, PortEvent};
+use super::{
+    HubOp, PortEvent, PortState,
+    port::{PortAction, PortScan},
+};
 use crate::{
     Device, InterfaceSession,
     backend::kmod::hub::{HubInfo, PortChangeInfo},
@@ -59,6 +62,7 @@ struct Inner {
 
     /// 端口列表
     pub ports: Vec<Port>,
+    scan: PortScan,
 
     pub dev: Device,
 
@@ -89,6 +93,10 @@ impl HubOp for HubDevice {
 
     fn changed_ports<'a>(&'a mut self) -> BoxFuture<'a, Result<Vec<PortEvent>, USBError>> {
         self.changed_ports().boxed()
+    }
+
+    fn port_addressed(&mut self, port_id: u8) {
+        self.data.ports[usize::from(port_id - 1)].state.addressed();
     }
 
     fn disconnect(&mut self) -> BoxFuture<'_, Result<(), USBError>> {
@@ -151,6 +159,7 @@ impl HubDevice {
                 state: HubState::Uninitialized,
                 num_ports: 0,
                 ports: vec![],
+                scan: PortScan::default(),
                 dev,
                 interface_session: None,
                 descriptor: unsafe { core::mem::zeroed() },
@@ -162,63 +171,46 @@ impl HubDevice {
     }
 
     pub async fn changed_ports(&mut self) -> Result<Vec<PortEvent>, USBError> {
-        let mut changed_ports = vec![];
+        // Never debounce or reset address zero until every port was checked.
+        // Keep acknowledged removals in the hub across cancelled scans.
+        self.data.scan.begin();
+        for index in 0..self.data.ports.len() {
+            let port_id = self.data.ports[index].id;
+            let action = self.observe_port(port_id).await;
+            self.data.scan.record(port_id, action);
+        }
+        let Some(port_id) = self.data.scan.candidate()? else {
+            return Ok(self.data.scan.take_removals());
+        };
+        let status = self.data.ports[usize::from(port_id - 1)].status;
+        let candidate = self.handle_port_connection(port_id, &status).await?;
+        Ok(vec![PortEvent::Connected(candidate)])
+    }
 
-        // 收集所有端口号，避免借用冲突
-
-        for port_idx in 0..self.data.num_ports {
-            let port_id = port_idx + 1;
-            let (status, change) = self.get_port_status(port_id).await?;
-
-            debug!("Port {} status: {:?}", port_id, status);
-
-            if change.connection_changed {
-                info!("Port {} connection changed: {}", port_id, status.connected);
-                // 清除连接变化标志
-                self.clear_port_feature(port_id, PortFeature::CConnection)
-                    .await?;
-            }
-
-            if !status.connected && self.data.ports[port_idx as usize].state == PortState::Probed {
-                self.data.ports[port_idx as usize].state = PortState::Uninit;
-                changed_ports.push(PortEvent::Disconnected { port_id });
-                continue;
-            }
-
-            if status.connected && self.data.ports[port_idx as usize].state == PortState::Uninit {
-                info!(
-                    "Port {} connection changed: connected={}, enabled={}",
-                    port_id, status.connected, status.enabled
-                );
-
-                // 执行端口验证流程（参考 xHCI Root Hub）
-                let validation_result = self.handle_port_connection(port_id, &status).await?;
-
-                self.data.ports[port_idx as usize].state = PortState::Probed;
-
-                changed_ports.push(PortEvent::Connected(validation_result));
-            }
-
+    async fn observe_port(&mut self, port_id: u8) -> Result<PortAction, USBError> {
+        let (status, change) = self.get_port_status(port_id).await?;
+        if change.connection_changed {
+            info!("Port {port_id} connection changed: {}", status.connected);
+            self.clear_port_feature(port_id, PortFeature::CConnection)
+                .await?;
+        }
+        let port = &mut self.data.ports[usize::from(port_id - 1)];
+        port.status = status;
+        let action = port
+            .state
+            .observe(status.connected, change.connection_changed);
+        // No await after consuming a disconnect until it has been recorded.
+        if action == PortAction::None {
             if change.enabled_changed {
-                info!("Port {} enabled changed: {}", port_id, status.enabled);
                 self.clear_port_feature(port_id, PortFeature::CEnable)
                     .await?;
-                if let Some(port) = self.data.ports.iter_mut().find(|p| p.id == port_id) {
-                    port.status = status;
-                }
             }
-
             if change.reset_complete {
-                debug!("Port {} reset complete", port_id);
                 self.clear_port_feature(port_id, PortFeature::CReset)
                     .await?;
-                if let Some(port) = self.data.ports.iter_mut().find(|p| p.id == port_id) {
-                    port.status = status;
-                }
             }
         }
-
-        Ok(changed_ports)
+        Ok(action)
     }
 
     pub fn is_superspeed(&self) -> bool {
@@ -249,12 +241,15 @@ impl HubDevice {
 
         // 解析 TT 思考时间（Bits[6:5]，参考 USB 2.0 规范）
         let ttt_bits = (characteristics >> 5) & 0x03;
-        info.tt.think_time_ns = match ttt_bits {
-            0 => 0,       // No TT
-            1 => 666,     // 8 FS bit times
-            2 => 666 * 2, // 16 FS bit times
-            3 => 666 * 3, // 24 FS bit times
-            _ => unreachable!(),
+        // USB 2.0 wHubCharacteristics encodes 8, 16, 24 or 32 FS
+        // bit times. Zero is the smallest delay, not a missing TT.
+        info.tt.think_time_ns = if matches!(
+            self.data.dev.descriptor().protocol,
+            HUB_PR_HS_SINGLE_TT | HUB_PR_HS_MULTI_TT
+        ) {
+            (usize::from(ttt_bits) + 1) * 666
+        } else {
+            0
         };
 
         // 判断 Multi-TT（参考 U-Boot）
@@ -294,7 +289,7 @@ impl HubDevice {
             }
         }
 
-        debug!(
+        info!(
             "Hub parameters: ports={}, protocol={}, multi_tt={}, tt_think_time={}ns",
             self.data.num_ports, device_protocol, info.tt.multi, info.tt.think_time_ns
         );
@@ -464,7 +459,8 @@ impl HubDevice {
     ) -> Result<(PortStatus, PortStatusChange), USBError> {
         let mut buffer = vec![0u8; 4]; // wPortStatus (2字节) + wPortChange (2字节)
 
-        self.data
+        let n = self
+            .data
             .dev
             .ctrl_ep_mut()
             .control_in(
@@ -479,6 +475,9 @@ impl HubDevice {
             )
             .await?;
 
+        if n != buffer.len() {
+            return Err(USBError::InterfaceBroken);
+        }
         // 解析端口状态和变化
         let status_raw = u16::from_le_bytes([buffer[0], buffer[1]]);
         let change_raw = u16::from_le_bytes([buffer[2], buffer[3]]);
@@ -675,6 +674,9 @@ impl HubDevice {
                 // 清除复位完成标志
                 self.clear_port_feature(port_id, PortFeature::CReset)
                     .await?;
+                // USB 2.0 reset recovery starts when the reset ends, not
+                // when SET_FEATURE(PORT_RESET) was submitted (TRSTRCY).
+                self.kernel.delay(Duration::from_millis(20));
                 info!("Port {} reset complete", port_id);
                 return Ok(());
             }
@@ -808,14 +810,6 @@ impl Port {
             state: PortState::Uninit,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PortState {
-    #[default]
-    Uninit,
-    Reseted,
-    Probed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

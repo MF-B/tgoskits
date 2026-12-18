@@ -1,0 +1,93 @@
+[boot]
+[164.828076 0:4294967296 ax_driver::usb::dwc:194] DWC xHCI driver initialized successfully for usb@23000000 with irq None
+[164.836215 0:4294967296 ax_driver::usb::dwc:194] DWC xHCI driver initialized successfully for usb@23400000 with irq None
+[167.302732 0:4294967296 starry_kernel::pseudofs::usbfs::manager:2065] usbfs: preparing host 206 as bus 1
+[167.302786 0:4294967296 starry_kernel::pseudofs::usbfs::manager:2065] usbfs: preparing host 207 as bus 2
+[167.302820 0:4294967296 starry_kernel::pseudofs::usbfs::manager:2108] usbfs: discovered 2 USB host(s)
+[168.513522 4:4294967342 starry_kernel::pseudofs::usbfs::manager:1961] usbfs: 2 host(s) ready
+[168.525350 4:8589934638 crab_usb::backend::kmod::xhci::device:167] xHCI slot 1: 1e45:8022 High
+[168.589934 2:8589934638 crab_usb::backend::kmod::xhci::device:167] xHCI slot 1: 1a40:0101 High
+[168.591469 7:8589934638 crab_usb::backend::kmod::hub::device:301] Hub parameters: ports=4, protocol=1, multi_tt=false, tt_think_time=666ns
+[168.692601 5:8589934638 crab_usb::backend::kmod::kcore:214] Added USB hub HubId(2) on HubId(1):1
+[168.871849 5:8589934638 crab_usb::backend::kmod::xhci::device:318] Setting parent_port_number (TT): 1, parent_hub_slot_id: 1
+[168.874580 5:8589934638 crab_usb::backend::kmod::xhci::device:167] xHCI slot 2: 303a:1001 Full
+[169.057538 7:8589934638 crab_usb::backend::kmod::xhci::device:167] xHCI slot 3: a69c:8d80 High
+
+[dual q131215183431503dual]
+DUAL QUERY 0 327530 1 2 2 2 2 5
+DUAL REPLY 0 327578 1 2 2 2 2 5
+DUAL UNPLUG 1 329085 1 2 2 2 2 5
+[330.385425 4:8589934638 crab_usb::backend::kmod::hub::device:178] Port 1 connection changed: false
+DUAL REMOVED 1 330418 1 2 2 2 0 0
+DUAL INSERT 1 333428 1 2 2 2 0 0
+[334.887737 7:8589934638 crab_usb::backend::kmod::hub::device:178] Port 1 connection changed: true
+[334.887925 7:8589934638 crab_usb::backend::kmod::hub::device:711] Handling connection on port 1, speed: Full
+[334.887936 7:8589934638 crab_usb::backend::kmod::hub::device:607] Starting debounce on port 1 (expected_connected: true)
+[334.988709 1:8589934638 crab_usb::backend::kmod::hub::device:629] Port 1 debounce stable (connected: true)
+[334.988749 1:8589934638 crab_usb::backend::kmod::hub::device:663] Resetting port 1
+[335.059233 1:8589934638 crab_usb::backend::kmod::hub::device:689] Port 1 reset complete
+[335.059550 3:8589934638 crab_usb::backend::kmod::hub::device:753] Port 1 enabled after 1 checks
+[335.059568 3:8589934638 crab_usb::backend::kmod::hub::device:731] Port 1 device ready: speed=Full, enabled=true
+[335.068725 3:8589934638 crab_usb::backend::kmod::xhci::device:318] Setting parent_port_number (TT): 1, parent_hub_slot_id: 1
+[335.071482 3:8589934638 crab_usb::backend::kmod::xhci::device:167] xHCI slot 2: 303a:1001 Full
+DUAL ENUM 1 335110 1 2 2 2 2 6
+DUAL QUERY 1 335111 1 2 2 2 2 6
+DUAL REPLY 1 335156 1 2 2 2 2 6
+DUAL UNPLUG 2 336664 1 2 2 2 2 6
+[339.140227 2:8589934638 crab_usb::backend::kmod::hub::device:178] Port 1 connection changed: false
+DUAL REMOVED 2 339163 1 2 2 2 0 0
+DUAL INSERT 2 342179 1 2 2 2 0 0
+[350.646517 7:8589934638 crab_usb::backend::kmod::hub::device:178] Port 1 connection changed: true
+[350.646689 7:8589934638 crab_usb::backend::kmod::hub::device:711] Handling connection on port 1, speed: Full
+[350.646705 7:8589934638 crab_usb::backend::kmod::hub::device:607] Starting debounce on port 1 (expected_connected: true)
+[350.747462 1:8589934638 crab_usb::backend::kmod::hub::device:629] Port 1 debounce stable (connected: true)
+[350.747495 1:8589934638 crab_usb::backend::kmod::hub::device:663] Resetting port 1
+[350.818005 3:8589934638 crab_usb::backend::kmod::hub::device:689] Port 1 reset complete
+[350.818217 3:8589934638 crab_usb::backend::kmod::hub::device:753] Port 1 enabled after 1 checks
+[350.818232 3:8589934638 crab_usb::backend::kmod::hub::device:731] Port 1 device ready: speed=Full, enabled=true
+[350.827310 3:8589934638 crab_usb::backend::kmod::xhci::device:318] Setting parent_port_number (TT): 1, parent_hub_slot_id: 1
+[350.830282 2:8589934638 crab_usb::backend::kmod::xhci::device:167] xHCI slot 2: 303a:1001 Full
+DUAL ENUM 2 350846 1 2 2 2 2 7
+DUAL QUERY 2 350847 1 2 2 2 2 7
+DUAL REPLY 2 350898 1 2 2 2 2 7
+DUAL UNPLUG 3 352409 1 2 2 2 2 7
+[355.149485 4:8589934638 crab_usb::backend::kmod::hub::device:178] Port 1 connection changed: false
+DUAL REMOVED 3 355173 1 2 2 2 0 0
+DUAL INSERT 3 358186 1 2 2 2 0 0
+[359.652094 1:8589934638 crab_usb::backend::kmod::hub::device:178] Port 1 connection changed: true
+[359.652348 2:8589934638 crab_usb::backend::kmod::hub::device:711] Handling connection on port 1, speed: Full
+[359.652364 2:8589934638 crab_usb::backend::kmod::hub::device:607] Starting debounce on port 1 (expected_connected: true)
+[359.753268 0:8589934638 crab_usb::backend::kmod::hub::device:629] Port 1 debounce stable (connected: true)
+[359.753311 0:8589934638 crab_usb::backend::kmod::hub::device:663] Resetting port 1
+[359.823872 1:8589934638 crab_usb::backend::kmod::hub::device:689] Port 1 reset complete
+[359.824116 7:8589934638 crab_usb::backend::kmod::hub::device:753] Port 1 enabled after 1 checks
+[359.824147 7:8589934638 crab_usb::backend::kmod::hub::device:731] Port 1 device ready: speed=Full, enabled=true
+[359.833441 1:8589934638 crab_usb::backend::kmod::xhci::device:318] Setting parent_port_number (TT): 1, parent_hub_slot_id: 1
+[359.836335 3:8589934638 crab_usb::backend::kmod::xhci::device:167] xHCI slot 2: 303a:1001 Full
+DUAL ENUM 3 359870 1 2 2 2 2 8
+DUAL QUERY 3 359871 1 2 2 2 2 8
+DUAL REPLY 3 359915 1 2 2 2 2 8
+DUAL_DONE 510
+RUN_EXIT q131215183431503dual 0
+5c37abe33b23d4518109590d08b364faec99720943fd9789da5635f18a993b53  events.log
+5912eee5c1296a877f31f68f3aa972250d02acec1d9200604e7c65d9f0fd90d7  frames.log
+3b0d440c993b9b38d7e5bb1751480fa7edd4ed53e6bfd9d49250f0da4828d73f  before.log
+80ae71f76c55f26f105939dd8b9c5f5133ec8c279275f8b6fdde18d55ca1617e  after.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  exit.code
+2295365878d3bfe2d22f2cb1d40c3caf0bbbb9de09674d796f7b5a1bab0b79a1  q131215183431503dual.tgz
+R6_END_0
+
+[root q131215184118606live]
+LIVE: unplug NOW while streaming. Keep disconnected until INSERT.
+[737.795753 1:12884901948 crab_usb::backend::kmod::xhci::endpoint:226] xhci: transfer error dci=7 kind=interrupt code=Stopped remaining=32
+Change scene. Press Enter just before inserting.
+INSERT now.
+[754.160674 1:8589934638 crab_usb::backend::kmod::xhci::device:167] xHCI slot 1: 1e45:8022 High
+TASK6_PHASE_OK
+RUN_EXIT q131215184118606live 0
+0cdec9087d5c95e310bc8ba2b39f990b2ca0ce6646acd5d81c530220a10cca35  capture.log
+80ae71f76c55f26f105939dd8b9c5f5133ec8c279275f8b6fdde18d55ca1617e  before.log
+54add865551dd1778aec7167bd4a4a1c239356457cd7c35816f9619df3a93e4f  after.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  exit.code
+682c0647d436048bd0fc6704539ca2bf6deace72deb7916f7f2262c9e0801daf  q131215184118606live.tgz
+R6_END_0

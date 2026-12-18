@@ -1,0 +1,28 @@
+[strict run 1, UART excerpts]
+DUAL_FAIL invalid MJPEG
+RUN_EXIT dual-easy1215153310495dual 1
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  events.log
+5004a5a4001ddc72a1d53cc2959d086877f502878430c1f2917eb4dd5c759240  frames.log
+R6_END_1
+[strict run 1, final valid frame]
+10 1263648 211227089
+
+[strict run 2, UART excerpts]
+DUAL QUERY 0 1289222 1 10 2 2 2 5
+DUAL REPLY 0 1289271 1 10 2 2 2 5
+DUAL UNPLUG 1 1290790 1 10 2 2 2 5
+DUAL_FAIL invalid MJPEG
+RUN_EXIT dual-easy1215153336255dual 1
+551b88a8bb9a9f50206dd89c0c926eb07bf229a0aa0bfc3ef1cc023121ce3927  events.log
+9d9c602d5c20646944e85a393e95426143c3f196c3b468d1e98eccd098ee384c  frames.log
+R6_END_1
+[strict run 2, final valid frame]
+82 1291552 128950535
+
+[camera-only decode diagnostics]
+seq=16 n=21894 head=ffd8 eoi=21894 tail=ffd9 err=Corrupt JPEG data: premature end of data segment
+seq=62 n=21738 head=ffd8 eoi=21738 tail=ffd9 err=Corrupt JPEG data: premature end of data segment
+seq=249 n=21730 head=ffd8 eoi=21730 tail=ffd9 err=Corrupt JPEG data: premature end of data segment
+seq=288 n=21712 head=ffd8 eoi=21712 tail=ffd9 err=Corrupt JPEG data: premature end of data segment
+seq=330 n=21934 head=ffd8 eoi=21934 tail=ffd9 err=Corrupt JPEG data: 230 extraneous bytes before marker 0xd0
+DIAG ok=445 invalid=5 gap=68 totalms=15293

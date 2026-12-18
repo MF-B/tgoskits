@@ -1,12 +1,20 @@
-use alloc::{collections::BTreeMap, sync::Arc, vec, vec::Vec};
+use alloc::{
+    collections::BTreeMap,
+    sync::{Arc, Weak},
+    vec,
+    vec::Vec,
+};
 use core::{
     cell::Cell,
     future::poll_fn,
     sync::atomic::{AtomicU64, Ordering},
     task::{Context, Poll},
+    time::Duration,
 };
 
 use ax_std::os::arceos::task::sync::WaitQueue;
+use axpoll::IoEvents;
+use axpoll_set::PollSet;
 use crab_usb::{
     Device, DeviceInfo, EndpointHandle, InterfaceSession, ProbeChanges,
     usb_if::{
@@ -65,6 +73,8 @@ struct UsbFsState {
     hosts: Vec<UsbHostState>,
     devices: BTreeMap<UsbStableId, UsbDeviceRecord>,
     refresh_cursor: HostRefreshCursor,
+    // A failed hardware teardown must not free still-owned DMA buffers.
+    quarantined: Vec<Arc<LiveDeviceState>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -84,12 +94,41 @@ struct UsbDeviceRecord {
     synthetic: bool,
     next_session_id: u64,
     generation: u64,
+    // Files may poll before acquiring a live lease. Never keep a file alive.
+    file_pollers: Vec<Weak<PollSet>>,
+}
+
+#[must_use = "wake the detached files after releasing the host and topology locks"]
+#[derive(Default)]
+struct DisconnectedFiles(Vec<Weak<PollSet>>);
+
+impl DisconnectedFiles {
+    fn wake_all(self) {
+        for pollers in self.0.into_iter().filter_map(|weak| weak.upgrade()) {
+            // SAFETY: Refresh runs in task context. The state lock published
+            // removal of this generation and no USB locks are held here.
+            unsafe { pollers.wake_all(IoEvents::ERR | IoEvents::HUP) };
+        }
+    }
 }
 
 struct LiveInterfaceSession {
     owner: u64,
     driver_name: Option<&'static str>,
     session: InterfaceSession,
+}
+
+impl UsbDeviceRecord {
+    fn matches(&self, bus: u8, device: u8, generation: u64) -> bool {
+        self.present
+            && self.snapshot.bus_num == bus
+            && self.snapshot.device_num == device
+            && self.generation == generation
+    }
+
+    fn is_external_hub(&self) -> bool {
+        self.present && !self.synthetic && !self.openable
+    }
 }
 
 fn check_control_access(
@@ -278,6 +317,7 @@ pub(super) struct UsbFsManager {
     open_lock: Mutex<()>,
     usb_activity: UsbActivity,
     irq_notify: IrqNotify,
+    hub_ready: WaitQueue,
     next_connect_generation: AtomicU64,
 }
 
@@ -485,6 +525,7 @@ impl UsbFsManager {
                     synthetic: true,
                     next_session_id: 1,
                     generation: 0,
+                    file_pollers: Vec::new(),
                 },
             );
         }
@@ -494,10 +535,12 @@ impl UsbFsManager {
                 hosts,
                 devices,
                 refresh_cursor: HostRefreshCursor::default(),
+                quarantined: Vec::new(),
             }),
             open_lock: Mutex::new(()),
             usb_activity: UsbActivity::new(),
             irq_notify: IrqNotify::new(),
+            hub_ready: WaitQueue::new(),
             next_connect_generation: AtomicU64::new(1),
         }
     }
@@ -548,19 +591,13 @@ impl UsbFsManager {
         let mut state = self.state.lock_irqsave();
         let UsbFsState {
             hosts,
-            devices,
             refresh_cursor,
+            ..
         } = &mut *state;
-        let host_index = refresh_cursor.claim_next(hosts.len(), |host_index| {
-            let device_id = hosts[host_index].device_id;
-            let host_is_open = devices
-                .values()
-                .any(|record| record.host_device_id == device_id && record.open_count > 0);
-            if host_is_open {
-                return false;
-            }
-            hosts[host_index].refresh.begin_probe()
-        })?;
+        // open_lock serializes topology and lease creation. Waiting for all
+        // leases to close would hide removal from an active stream forever.
+        let host_index =
+            refresh_cursor.claim_next(hosts.len(), |i| hosts[i].refresh.begin_probe())?;
         let host = &hosts[host_index];
         Some((host.device_id, host.bus_num))
     }
@@ -592,7 +629,8 @@ impl UsbFsManager {
         host.refresh.finish_probe();
     }
 
-    fn disable_missing_host(&self, device_id: RDriveDeviceId) {
+    fn disable_missing_host(&self, device_id: RDriveDeviceId) -> DisconnectedFiles {
+        let mut files = DisconnectedFiles::default();
         let mut state = self.state.lock_irqsave();
         if let Some(host) = state
             .hosts
@@ -608,6 +646,7 @@ impl UsbFsManager {
             .filter(|record| record.host_device_id == device_id)
             .filter_map(|record| {
                 record.present = false;
+                files.0.append(&mut record.file_pollers);
                 record.openable = false;
                 record.unopened_info = None;
                 record.live_device.take()
@@ -620,17 +659,12 @@ impl UsbFsManager {
         for live_device in disconnected {
             let _ = crate::task::future::block_on(live_device.device.lock().disconnect());
         }
+        files
     }
 
     fn has_runnable_refresh(&self) -> bool {
         let state = self.state.lock_irqsave();
-        state.hosts.iter().any(|host| {
-            host.refresh.is_queued()
-                && !state
-                    .devices
-                    .values()
-                    .any(|record| record.host_device_id == host.device_id && record.open_count > 0)
-        })
+        state.hosts.iter().any(|host| host.refresh.is_queued())
     }
 
     fn queue_host_refresh(&self, device_id: RDriveDeviceId) {
@@ -659,7 +693,10 @@ impl UsbFsManager {
             .iter_mut()
             .find(|host| host.device_id == device_id)
         {
-            debug_assert!(host.refresh.begin_probe());
+            // This transition must run in release builds too. A host left
+            // Queued after bootstrap cannot accept an idle hub poll.
+            let started = host.refresh.begin_probe();
+            debug_assert!(started);
         }
     }
 
@@ -685,7 +722,7 @@ impl UsbFsManager {
             // Device opens and topology probes mutate the same host controller
             // state. This sleeping mutex serializes those USBFS operations,
             // while try_lock below avoids spinning behind an external owner.
-            let _host_access = self.open_lock.lock();
+            let host_access = self.open_lock.lock();
             self.fold_pending_topology_events();
             let Some((device_id, bus_num)) = self.take_refresh_candidate() else {
                 return RefreshBatchOutcome::Idle;
@@ -699,8 +736,10 @@ impl UsbFsManager {
                         device_id
                     );
                     irq::disable_device(device_id);
-                    self.disable_missing_host(device_id);
+                    let files = self.disable_missing_host(device_id);
                     irq::free_device_irq(device_id);
+                    drop(host_access);
+                    files.wake_all();
                     continue;
                 }
             };
@@ -715,8 +754,10 @@ impl UsbFsManager {
                 Err(err) => {
                     warn!("usbfs: failed to lock USB host {:?}: {err:?}", device_id);
                     irq::disable_device(device_id);
-                    self.disable_missing_host(device_id);
+                    let files = self.disable_missing_host(device_id);
                     irq::free_device_irq(device_id);
+                    drop(host_access);
+                    files.wake_all();
                     continue;
                 }
             };
@@ -725,8 +766,10 @@ impl UsbFsManager {
             drop(guard);
             match probe_result {
                 Ok(devices) => {
-                    self.apply_probe_results(device_id, bus_num, devices);
+                    let files = self.apply_probe_results(device_id, bus_num, devices);
                     self.finish_host_refresh(device_id);
+                    drop(host_access);
+                    files.wake_all();
                 }
                 Err(err) => {
                     warn!("usbfs: refresh probe failed on bus {bus_num}: {err:?}");
@@ -786,6 +829,31 @@ impl UsbFsManager {
             })
     }
 
+    pub(super) fn open_file_snapshot(
+        &self,
+        bus: u8,
+        device: u8,
+        generation: u64,
+        pollers: &Arc<PollSet>,
+    ) -> Option<UsbDeviceSnapshot> {
+        let mut state = self.state.lock_irqsave();
+        let record = state
+            .devices
+            .values_mut()
+            .find(|record| record.matches(bus, device, generation))?;
+        record.file_pollers.retain(|weak| weak.strong_count() != 0);
+        record.file_pollers.push(Arc::downgrade(pollers));
+        Some(record.snapshot.clone())
+    }
+
+    pub(super) fn is_current(&self, bus: u8, device: u8, generation: u64) -> bool {
+        self.state
+            .lock_irqsave()
+            .devices
+            .values()
+            .any(|record| record.matches(bus, device, generation))
+    }
+
     pub(super) fn kernel_driver_name(
         &self,
         bus_num: u8,
@@ -799,10 +867,8 @@ impl UsbFsManager {
             .devices
             .values()
             .find_map(|record| {
-                (record.present
-                    && record.snapshot.bus_num == bus_num
-                    && record.snapshot.device_num == device_num
-                    && record.generation == generation)
+                record
+                    .matches(bus_num, device_num, generation)
                     .then(|| record.live_device.clone())
                     .flatten()
             });
@@ -953,7 +1019,13 @@ impl UsbFsManager {
         }
     }
 
-    fn apply_probe_results(&self, device_id: RDriveDeviceId, bus_num: u8, changes: ProbeChanges) {
+    fn apply_probe_results(
+        &self,
+        device_id: RDriveDeviceId,
+        bus_num: u8,
+        changes: ProbeChanges,
+    ) -> DisconnectedFiles {
+        let mut files = DisconnectedFiles::default();
         let ProbeChanges {
             connected: devices,
             disconnected,
@@ -964,23 +1036,32 @@ impl UsbFsManager {
             .iter()
             .position(|host| host.device_id == device_id)
         else {
-            return;
+            return files;
         };
 
+        let added_hub = devices
+            .iter()
+            .any(|device| device.as_device_info().is_none());
         let updates = {
             let host_state = &mut state.hosts[host_index];
+            for id in &disconnected {
+                host_state.stable_id_to_device_num.remove(id);
+            }
             let mut updates = Vec::new();
             for device in devices {
                 let stable_id = UsbStableId {
                     host_device_id: device_id,
                     device_id: device.id(),
                 };
-                let snapshot = snapshot_probed_device(
+                let Some(snapshot) = snapshot_probed_device(
                     bus_num,
                     &mut host_state.next_device_num,
                     &mut host_state.stable_id_to_device_num,
                     &device,
-                );
+                ) else {
+                    warn!("usbfs: bus {bus_num} has no free device number");
+                    continue;
+                };
                 let unopened_info = device.into_device_info();
                 let openable = unopened_info.is_some();
                 updates.push((stable_id, snapshot, unopened_info, openable));
@@ -997,8 +1078,13 @@ impl UsbFsManager {
                 };
                 let record = state.devices.get_mut(&stable_id)?;
                 record.present = false;
+                files.0.append(&mut record.file_pollers);
                 record.unopened_info = None;
-                record.live_device.take()
+                let live = record.live_device.take();
+                if record.open_count == 0 {
+                    state.devices.remove(&stable_id);
+                }
+                live
             })
             .collect::<Vec<_>>();
 
@@ -1017,6 +1103,7 @@ impl UsbFsManager {
                     synthetic: false,
                     next_session_id: 1,
                     generation: self.next_connect_generation.fetch_add(1, Ordering::Relaxed),
+                    file_pollers: Vec::new(),
                 });
             if !record.present {
                 record.generation = self.next_connect_generation.fetch_add(1, Ordering::Relaxed);
@@ -1029,12 +1116,21 @@ impl UsbFsManager {
         }
         drop(state);
 
+        if added_hub {
+            self.hub_ready.notify_all();
+        }
+        let wake_workers = !disconnected_devices.is_empty();
         for live_device in disconnected_devices {
-            let mut device = live_device.device.lock();
-            if let Err(err) = crate::task::future::block_on(device.disconnect()) {
+            let result = crate::task::future::block_on(live_device.device.lock().disconnect());
+            if let Err(err) = result {
                 warn!("usbfs: failed to quiesce disconnected USB device: {err:?}");
+                self.state.lock_irqsave().quarantined.push(live_device);
             }
         }
+        if wake_workers {
+            self.notify_urb_workers();
+        }
+        files
     }
 
     fn ensure_live_device(&self, stable_id: UsbStableId) -> crate::StarryResult<()> {
@@ -1643,6 +1739,36 @@ fn snapshot_config_blob(snapshot: &UsbDeviceSnapshot, index: usize) -> Option<&[
     None
 }
 
+/// External hubs do not generate root-port IRQs for child changes. Until
+/// the hub interrupt endpoint is serviced, queue only hosts with a live hub.
+/// The existing refresh worker remains the sole owner of probing and teardown.
+pub(super) fn hub_poll_task(manager: Arc<UsbFsManager>) {
+    loop {
+        manager.hub_ready.wait_until(|| {
+            manager
+                .state
+                .lock_irqsave()
+                .devices
+                .values()
+                .any(UsbDeviceRecord::is_external_hub)
+        });
+        crate::task::sleep(Duration::from_millis(250));
+        let mut state = manager.state.lock_irqsave();
+        let UsbFsState { hosts, devices, .. } = &mut *state;
+        let mut queued = false;
+        for host in hosts {
+            let has_hub = devices
+                .values()
+                .any(|record| record.host_device_id == host.device_id && record.is_external_hub());
+            queued |= host.refresh.queue_hub_poll(has_hub);
+        }
+        drop(state);
+        if queued {
+            manager.notify_refresh();
+        }
+    }
+}
+
 pub(super) fn usbfs_refresh_task(manager: Arc<UsbFsManager>) {
     let mut retry_backoff = RefreshRetryBackoff::default();
     loop {
@@ -1815,8 +1941,10 @@ pub(super) fn initialize_hosts(manager: &UsbFsManager) -> UsbHostInitReport {
         };
         info!("usbfs: host on bus {} initialized", bus_num);
         initialized += 1;
-        manager.apply_probe_results(device_id, bus_num, devices);
+        let files = manager.apply_probe_results(device_id, bus_num, devices);
         manager.finish_initial_probe(device_id);
+        drop(guard);
+        files.wake_all();
     }
 
     if !failed_device_ids.is_empty() {
@@ -1979,6 +2107,84 @@ pub(super) fn discover_hosts() -> (Vec<UsbHostState>, Vec<PendingUsbIrqSlot>) {
 
     info!("usbfs: discovered {} USB host(s)", initialized_hosts.len());
     (initialized_hosts, irq_slots)
+}
+
+#[cfg(all(test, axtest))]
+mod disconnect_tests {
+    use core::task::Waker;
+
+    use axpoll::{ExclusiveConsumer, IoEvents, PollRegistrar, Pollable, SharedObserver};
+
+    use super::*;
+
+    #[axtest::axtest]
+    fn disconnect_wakes_all_waiters_and_stays_visible_to_late_pollers() {
+        for remove_host in [false, true] {
+            let file = super::super::reap_tests::device_file();
+            let mut observer = PollRegistrar::<SharedObserver>::new(Waker::noop());
+            let mut first = PollRegistrar::<ExclusiveConsumer>::new(Waker::noop());
+            let mut second = PollRegistrar::<ExclusiveConsumer>::new(Waker::noop());
+            assert!(file.poll().is_empty());
+            // SAFETY: Registration runs in the test task, outside any USB locks.
+            unsafe {
+                file.register_shared(&mut observer, IoEvents::OUT);
+                file.register_exclusive(&mut first, IoEvents::IN);
+                file.register_exclusive(&mut second, IoEvents::OUT);
+            }
+            assert!(observer.is_armed() && first.is_armed() && second.is_armed());
+
+            let host = RDriveDeviceId::from(0);
+            let files = if remove_host {
+                file.manager.disable_missing_host(host)
+            } else {
+                file.manager.apply_probe_results(
+                    host,
+                    1,
+                    ProbeChanges {
+                        connected: vec![],
+                        disconnected: vec![ROOT_HUB_STABLE_DEVICE_ID],
+                    },
+                )
+            };
+            // Publication precedes wakeup, even if backend teardown failed.
+            assert!(file.manager.device_numbers(1).is_empty());
+            assert!(file.manager.device_snapshot(1, 1).is_none());
+            files.wake_all();
+            assert!(!observer.is_armed());
+            assert!(first.was_exclusively_notified());
+            assert!(second.was_exclusively_notified());
+            assert_eq!(file.poll(), IoEvents::ERR | IoEvents::HUP);
+            assert_eq!(
+                file.ensure_current().unwrap_err().linux_errno(),
+                Errno::ENODEV
+            );
+
+            observer.reset(Waker::noop());
+            // SAFETY: The same test task registers after the unplug was published.
+            unsafe { file.register_shared(&mut observer, IoEvents::OUT) };
+            assert!(!observer.is_armed());
+            assert_eq!(file.poll(), IoEvents::ERR | IoEvents::HUP);
+        }
+    }
+
+    #[axtest::axtest]
+    fn same_address_new_generation_does_not_revive_old_fd() {
+        let file = super::super::reap_tests::device_file();
+        assert!(file.poll().is_empty());
+        // Model a replacement at the same address after a missed poll cycle.
+        {
+            let mut state = file.manager.state.lock_irqsave();
+            let record = state.devices.values_mut().next().unwrap();
+            record.generation += 1;
+        }
+        assert!(file.manager.is_current(1, 1, file.generation + 1));
+        assert_eq!(file.poll(), IoEvents::ERR | IoEvents::HUP);
+        assert!(
+            file.manager
+                .open_file_snapshot(1, 1, file.generation, &file.poll_urbs)
+                .is_none()
+        );
+    }
 }
 
 #[cfg(all(test, not(axtest)))]

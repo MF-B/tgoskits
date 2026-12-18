@@ -44,6 +44,8 @@ pub struct Xhci {
     pub(crate) kernel: Kernel,
     pub(crate) cmd: CommandRing,
     dev_ctx: Option<DeviceContextList>,
+    // A failed Disable Slot leaves the controller owning this context.
+    failed_enumeration: Option<Box<Device>>,
     event_handler: Option<EventHandler>,
     event_ring_info: EventRingInfo,
     scratchpad_buf_arr: Option<ScratchpadBufferArray>,
@@ -144,6 +146,7 @@ impl Xhci {
             kernel,
             cmd,
             dev_ctx: None,
+            failed_enumeration: None,
             transfer_result_handler: transfer_result_handler.clone(),
             event_handler: Some(EventHandler::new(
                 reg,
@@ -207,8 +210,19 @@ impl Xhci {
     }
 
     async fn new_device(&mut self, info: DeviceAddressInfo) -> Result<Box<dyn DeviceOp>> {
+        if self.failed_enumeration.is_some() {
+            return Err(USBError::InterfaceBroken);
+        }
         let mut device = Device::new(self).await?;
-        device.init(self, &info).await?;
+        if let Err(err) = device.init(self, &info).await {
+            // No topology entry exists to retire this slot on the next scan.
+            if let Err(cleanup) = device.disconnect().await {
+                warn!("xHCI: failed to retire incomplete address: {cleanup:?}");
+                self.failed_enumeration = Some(Box::new(device));
+                return Err(cleanup);
+            }
+            return Err(err);
+        }
 
         Ok(Box::new(device))
     }

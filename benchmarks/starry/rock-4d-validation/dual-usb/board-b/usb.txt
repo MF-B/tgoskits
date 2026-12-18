@@ -1,0 +1,119 @@
+[boot]
+[ 15.637009 0:4294967296 ax_driver::usb::dwc:194] DWC xHCI driver initialized successfully for usb@23000000 with irq None
+[ 15.645199 0:4294967296 ax_driver::usb::dwc:194] DWC xHCI driver initialized successfully for usb@23400000 with irq None
+[ 18.055073 0:4294967296 starry_kernel::pseudofs::usbfs::manager:2065] usbfs: preparing host 206 as bus 1
+[ 18.055127 0:4294967296 starry_kernel::pseudofs::usbfs::manager:2065] usbfs: preparing host 207 as bus 2
+[ 18.055162 0:4294967296 starry_kernel::pseudofs::usbfs::manager:2108] usbfs: discovered 2 USB host(s)
+[ 19.265929 4:4294967342 starry_kernel::pseudofs::usbfs::manager:1961] usbfs: 2 host(s) ready
+[ 19.326946 0:8589934638 crab_usb::backend::kmod::xhci::device:167] xHCI slot 1: 1a40:0101 High
+[ 19.328328 7:8589934638 crab_usb::backend::kmod::hub::device:301] Hub parameters: ports=4, protocol=1, multi_tt=false, tt_think_time=666ns
+[ 19.429142 7:8589934638 crab_usb::backend::kmod::kcore:214] Added USB hub HubId(2) on HubId(1):1
+
+[upper UVC, separate live-unplug run]
+FOUND camera 1e45:8022 /dev/bus/usb/001/009 node=1
+[1142.313297 2:8589934638 crab_usb::backend::kmod::xhci::device:167] xHCI slot 1: 1e45:8022 High
+RUN_EXIT root-easy1215153046740live 0
+FOUND camera 1e45:8022 /dev/bus/usb/001/010 node=1
+PHASE live
+RUN base bus=0 old=0
+EXIT base pid=471 status=0 exit_ms=-1
+ROUND base 1 9 471 12 -1 -1 285 -1 -1
+RUN live bus=1 old=9
+EXIT live pid=474 status=0 exit_ms=30
+LIVE_CHECK gap_ms=27
+ROUND live 1 9 474 71 -1 -1 279 -1 30
+RUN recover bus=1 old=9
+REMOVE recover old=9 stale=0
+ENUM recover bus=1 device=10 old=9 stale=0 enum_ms=5014 gap_ms=-1
+EXIT recover pid=477 status=0 exit_ms=-1
+ROUND recover 1 10 477 12 5014 277 272 -1 -1
+RUN recover_ref bus=1 old=10
+EXIT recover_ref pid=480 status=0 exit_ms=-1
+ROUND recover_ref 1 10 480 12 -1 -1 316 -1 -1
+TASK6_PHASE_OK
+
+[concurrent, before]
+FOUND camera 1e45:8022 /dev/bus/usb/001/010 node=1
+FOUND hub 1a40:0101 /dev/bus/usb/002/002 node=1
+FOUND esp 303a:1001 /dev/bus/usb/002/007 node=1
+
+[concurrent, serial]
+DUAL QUERY 0 1565894 1 10 2 2 2 7
+DUAL REPLY 0 1565948 1 10 2 2 2 7
+DUAL UNPLUG 1 1567456 1 10 2 2 2 7
+[1572.380580 4:8589934638 crab_usb::backend::kmod::hub::device:178] Port 1 connection changed: false
+DUAL REMOVED 1 1572413 1 10 2 2 0 0
+DUAL INSERT 1 1575427 1 10 2 2 0 0
+[1577.884532 5:8589934638 crab_usb::backend::kmod::hub::device:178] Port 1 connection changed: true
+[1577.884743 5:8589934638 crab_usb::backend::kmod::hub::device:711] Handling connection on port 1, speed: Full
+[1577.884754 5:8589934638 crab_usb::backend::kmod::hub::device:607] Starting debounce on port 1 (expected_connected: true)
+[1577.985571 7:8589934638 crab_usb::backend::kmod::hub::device:629] Port 1 debounce stable (connected: true)
+[1577.985597 7:8589934638 crab_usb::backend::kmod::hub::device:663] Resetting port 1
+[1578.056003 7:8589934638 crab_usb::backend::kmod::hub::device:689] Port 1 reset complete
+[1578.056325 1:8589934638 crab_usb::backend::kmod::hub::device:753] Port 1 enabled after 1 checks
+[1578.056344 1:8589934638 crab_usb::backend::kmod::hub::device:731] Port 1 device ready: speed=Full, enabled=true
+[1578.066545 3:8589934638 crab_usb::backend::kmod::xhci::device:318] Setting parent_port_number (TT): 1, parent_hub_slot_id: 1
+[1578.069382 3:8589934638 crab_usb::backend::kmod::xhci::device:167] xHCI slot 3: 303a:1001 Full
+DUAL ENUM 1 1578115 1 10 2 2 2 8
+DUAL QUERY 1 1578116 1 10 2 2 2 8
+DUAL REPLY 1 1578168 1 10 2 2 2 8
+DUAL UNPLUG 2 1579678 1 10 2 2 2 8
+[1583.387952 4:8589934638 crab_usb::backend::kmod::hub::device:178] Port 1 connection changed: false
+DUAL REMOVED 2 1583408 1 10 2 2 0 0
+DUAL INSERT 2 1586427 1 10 2 2 0 0
+[1589.391688 1:8589934638 crab_usb::backend::kmod::hub::device:178] Port 1 connection changed: true
+[1589.391863 1:8589934638 crab_usb::backend::kmod::hub::device:711] Handling connection on port 1, speed: Full
+[1589.391879 1:8589934638 crab_usb::backend::kmod::hub::device:607] Starting debounce on port 1 (expected_connected: true)
+[1589.492657 0:8589934638 crab_usb::backend::kmod::hub::device:629] Port 1 debounce stable (connected: true)
+[1589.492701 0:8589934638 crab_usb::backend::kmod::hub::device:663] Resetting port 1
+[1589.563310 5:8589934638 crab_usb::backend::kmod::hub::device:689] Port 1 reset complete
+[1589.563501 5:8589934638 crab_usb::backend::kmod::hub::device:753] Port 1 enabled after 1 checks
+[1589.563512 5:8589934638 crab_usb::backend::kmod::hub::device:731] Port 1 device ready: speed=Full, enabled=true
+[1589.571372 5:8589934638 crab_usb::backend::kmod::xhci::device:318] Setting parent_port_number (TT): 1, parent_hub_slot_id: 1
+[1589.574128 5:8589934638 crab_usb::backend::kmod::xhci::device:167] xHCI slot 3: 303a:1001 Full
+DUAL ENUM 2 1589589 1 10 2 2 2 9
+DUAL QUERY 2 1589590 1 10 2 2 2 9
+DUAL REPLY 2 1589642 1 10 2 2 2 9
+DUAL UNPLUG 3 1591155 1 10 2 2 2 9
+[1593.144040 6:8589934638 crab_usb::backend::kmod::hub::device:178] Port 1 connection changed: false
+DUAL REMOVED 3 1593182 1 10 2 2 0 0
+DUAL INSERT 3 1596193 1 10 2 2 0 0
+[1597.146251 3:8589934638 crab_usb::backend::kmod::hub::device:178] Port 1 connection changed: true
+[1597.146434 3:8589934638 crab_usb::backend::kmod::hub::device:711] Handling connection on port 1, speed: Full
+[1597.146450 3:8589934638 crab_usb::backend::kmod::hub::device:607] Starting debounce on port 1 (expected_connected: true)
+[1597.247385 3:8589934638 crab_usb::backend::kmod::hub::device:629] Port 1 debounce stable (connected: true)
+[1597.247423 3:8589934638 crab_usb::backend::kmod::hub::device:663] Resetting port 1
+[1597.318051 0:8589934638 crab_usb::backend::kmod::hub::device:689] Port 1 reset complete
+[1597.318484 2:8589934638 crab_usb::backend::kmod::hub::device:753] Port 1 enabled after 1 checks
+[1597.318514 2:8589934638 crab_usb::backend::kmod::hub::device:731] Port 1 device ready: speed=Full, enabled=true
+[1597.328479 2:8589934638 crab_usb::backend::kmod::xhci::device:318] Setting parent_port_number (TT): 1, parent_hub_slot_id: 1
+[1597.331331 1:8589934638 crab_usb::backend::kmod::xhci::device:167] xHCI slot 3: 303a:1001 Full
+DUAL ENUM 3 1597355 1 10 2 2 2 10
+DUAL QUERY 3 1597355 1 10 2 2 2 10
+DUAL REPLY 3 1597407 1 10 2 2 2 10
+DUAL_DONE 965
+RUN_EXIT dual-easy1215153812883dual 0
+1003c192ffc27fa850e4dbe3f207043eebe38dbe96a432010ad63d52f810422f  events.log
+328de516606142a2cd7a8c813a3a2cde38da9716d2013f635da0019a00465f1f  frames.log
+R6_END_0
+
+[concurrent, after]
+FOUND camera 1e45:8022 /dev/bus/usb/001/010 node=1
+FOUND hub 1a40:0101 /dev/bus/usb/002/002 node=1
+FOUND esp 303a:1001 /dev/bus/usb/002/010 node=1
+
+[concurrent, ESP descriptors after third reattachment]
+D:  Ver= 2.00 Cls=ef(misc ) Sub=02 Prot=01 MxPS=64 #Cfgs=  1
+P:  Vendor=303a ProdID=1001 Rev= 1.01
+I:* If#= 0 Alt= 0 #EPs= 1 Cls=02(unk. ) Sub=02 Prot=00 Driver=(none)
+E:  Ad=82(I) Atr=03(Int. ) MxPS=  64 Ivl=1ms
+I:* If#= 1 Alt= 0 #EPs= 2 Cls=0a(unk. ) Sub=02 Prot=00 Driver=(none)
+E:  Ad=01(O) Atr=02(Bulk ) MxPS=  64 Ivl=1ms
+E:  Ad=81(I) Atr=02(Bulk ) MxPS=  64 Ivl=1ms
+I:* If#= 2 Alt= 0 #EPs= 2 Cls=ff(vend.) Sub=ff Prot=01 Driver=(none)
+E:  Ad=02(O) Atr=02(Bulk ) MxPS=  64 Ivl=1ms
+E:  Ad=83(I) Atr=02(Bulk ) MxPS=  64 Ivl=1ms
+
+[concurrent, binaries]
+2394cbf122595845a1e44e8c73f1b0b41749b43d7dbc66e18f12f510044b5fd8  ../tracked
+75aeee4597f3c95707d1124f23ef7f462d0994f6bb9f1444413057191446f7d3  ./esp_status

@@ -1,0 +1,143 @@
+retry15.bin | 2026-12-15 | COM trace SHA-256 09f03399f747b99265eabfd71588efa075340f1043dd69b9063d6af1c0937f66
+cd /root/r4check/r15/pipe613 && sha256sum esp_status && ./probe dual && ./esp_status --sample && for n in 1 2 3 4 5 6 7 8 9 10; do echo OPEN_TEST $n; ./esp_status --get-status || break; done && ./probe dual && sync
+
+75aeee4597f3c95707d1124f23ef7f462d0994f6bb9f1444413057191446f7d3  esp_status
+FOUND camera 1e45:8022 /dev/bus/usb/001/010 node=1
+FOUND hub 1a40:0101 /dev/bus/usb/002/002 node=1
+FOUND esp 303a:1001 /dev/bus/usb/002/010 node=1
+PATH_BUS separate-from-hub (confirm wiring with xHCI log)
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/010 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/010 303a:1001
+USB /dev/bus/usb/002/013 a69c:8d80
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=5327600 elapsed_ms=6
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=5327856 elapsed_ms=7
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=5328114 elapsed_ms=5
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=5328369 elapsed_ms=8
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=5328627 elapsed_ms=8
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=5328885 elapsed_ms=7
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 1
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/010 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/010 303a:1001
+USB /dev/bus/usb/002/013 a69c:8d80
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=5328935 elapsed_ms=6
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 2
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/010 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/010 303a:1001
+USB /dev/bus/usb/002/013 a69c:8d80
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=5328988 elapsed_ms=6
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 3
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/010 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/010 303a:1001
+USB /dev/bus/usb/002/013 a69c:8d80
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=5329041 elapsed_ms=6
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 4
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/010 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/010 303a:1001
+USB /dev/bus/usb/002/013 a69c:8d80
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=5329090 elapsed_ms=6
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 5
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/010 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/010 303a:1001
+USB /dev/bus/usb/002/013 a69c:8d80
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=5329143 elapsed_ms=6
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 6
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/010 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/010 303a:1001
+USB /dev/bus/usb/002/013 a69c:8d80
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=5329196 elapsed_ms=4
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 7
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/010 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/010 303a:1001
+USB /dev/bus/usb/002/013 a69c:8d80
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=5329252 elapsed_ms=6
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 8
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/010 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/010 303a:1001
+USB /dev/bus/usb/002/013 a69c:8d80
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=5329307 elapsed_ms=6
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 9
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/010 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/010 303a:1001
+USB /dev/bus/usb/002/013 a69c:8d80
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=5329357 elapsed_ms=6
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 10
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/010 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/010 303a:1001
+USB /dev/bus/usb/002/013 a69c:8d80
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=5329405 elapsed_ms=9
+PASS ESP32 stationary GET_STATUS
+FOUND camera 1e45:8022 /dev/bus/usb/001/010 node=1
+FOUND hub 1a40:0101 /dev/bus/usb/002/002 node=1
+FOUND esp 303a:1001 /dev/bus/usb/002/010 node=1
+PATH_BUS separate-from-hub (confirm wiring with xHCI log)
+B15_DONE=0

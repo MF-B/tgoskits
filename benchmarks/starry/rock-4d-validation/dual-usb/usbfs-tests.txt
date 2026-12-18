@@ -1,0 +1,39 @@
+2026-12-15  USBFS disconnect / kernel regression  (QEMU AArch64)
+Source snapshot f844cceb0ebcec7ae1411a4b707aedb73233ef4c + USBFS changes below
+Git blobs under os/StarryOS/kernel/src/pseudofs/usbfs/
+  manager.rs  e2d8b4ece8cc9fb371094ecbf536b78170168b35
+  mod.rs      49d7bd7cd55db99143563dc806b69d47c19adf26
+  refresh.rs  80d458c986fc64446a5eda06f91fce780c6800ed
+
+Base command
+  cargo xtask ktest qemu -p starry-kernel --test axtest_kernel --arch aarch64 \
+    --config test-suit/starryos/qemu/build-aarch64-unknown-none-softfloat.toml
+Local invocation also passed --qemu-config /export/check_poll/offline.toml
+  --target-dir /export/check_poll/target --offline
+  Same target assertions and summary checks. Cortex-A53 x4, 512 MiB RAM.
+  In the isolated test copy the host runner supplied a 96 MiB ext4 test disk
+  because the local Alpine archive was incomplete. QEMU used a restricted
+  user network with the NIC boot ROM disabled. These changes stay outside
+  the PR. The fixture provides topology. Actual port tests are in board-b/.
+
+Deliberate regressions in the test copy
+  red-wake   notify only one exclusive poller on disconnect
+  red-reuse  ignore the open file's generation in is_current()
+  green      restore both production checks
+The following excerpts identify the assertion failures and raw log hashes.
+
+RUN red-wake rc 1 log_sha256 d2d0a7642a63b7d24c6b8543ce311b7ddacb9976743e3b1be1d3deae135aaae9
+usbfs source manager.rs, mod.rs 7308d8996b24fb88047a105f696493f92b0aa9fd 49d7bd7cd55db99143563dc806b69d47c19adf26
+AXTEST_CASE status=pass module=axtest_kernel::pseudofs::usbfs::manager::disconnect_tests name=same_address_new_generation_does_not_revive_old_fd
+expected failure disconnect_wakes_all_waiters_and_stays_visible_to_late_pollers
+manager.rs 2152 assert!(second.was_exclusively_notified());
+RUN red-reuse rc 1 log_sha256 1fa815e813fe9e51d671242aed31c76b20c04155d1cc1fa145d1c04279be10ff
+usbfs source manager.rs, mod.rs 262d81da95c4bb997fbe6edfb9ef3d68c6422940 49d7bd7cd55db99143563dc806b69d47c19adf26
+expected failure same_address_new_generation_does_not_revive_old_fd
+manager.rs 2178 assert_eq!(file.poll(), IoEvents::ERR | IoEvents::HUP);
+RUN green rc 0 log_sha256 fb6e8198b8277a436575487bd36b5ddc82eccf52ce9bd60fc6725b64d9152191
+usbfs source manager.rs, mod.rs e2d8b4ece8cc9fb371094ecbf536b78170168b35 49d7bd7cd55db99143563dc806b69d47c19adf26
+AXTEST_CASE status=pass module=axtest_kernel::pseudofs::usbfs::manager::disconnect_tests name=same_address_new_generation_does_not_revive_old_fd
+AXTEST_CASE status=pass module=axtest_kernel::pseudofs::usbfs::manager::disconnect_tests name=disconnect_wakes_all_waiters_and_stays_visible_to_late_pollers
+AXTEST_SUMMARY pass=267 fail=0 skip=0 total=267
+Verified targeted regressions and final suite

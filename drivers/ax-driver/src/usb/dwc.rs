@@ -8,8 +8,9 @@ use alloc::{
 use core::ptr::NonNull;
 
 use crab_usb::{
-    DwcNewParams, DwcParams, NamedResetLine, UdphyParam, Usb2PhyParam, Usb2PhyPortId,
-    UsbPhyInterfaceMode, usb_if::DrMode,
+    DwcNewParams, DwcParams, DwcPhy, NamedResetLine, UdphyParam, Usb2PhyParam, Usb2PhyPortId,
+    UsbPhyInterfaceMode,
+    usb_if::{DrMode, Speed},
 };
 use fdt_edit::{Fdt, Node, NodeType, Phandle, RegFixed};
 use log::{debug, info, warn};
@@ -85,12 +86,21 @@ struct UsbdpPhyResources {
     clocks: Vec<ClockLine>,
 }
 
+enum HostPhyResources {
+    Usbdp(UsbdpPhyResources),
+    Rk3576Usb2Only {
+        pipe_grf: Phandle,
+        phy_grf: Phandle,
+        reset: NamedResetLine,
+    },
+}
+
 struct DwcResources {
     ctrl: RegFixed,
     clocks: Vec<ClockLine>,
     ctrl_resets: Vec<NamedResetLine>,
     usb2: Usb2PhyResources,
-    usbdp: UsbdpPhyResources,
+    phy: HostPhyResources,
     params: DwcParams,
 }
 
@@ -121,11 +131,29 @@ fn probe(probe: ProbeFdt<'_>) -> Result<(), OnProbeError> {
     enable_clocks(&resources.clocks)?;
 
     let ctrl = map_reg(resources.ctrl)?;
-    let phy = map_reg(resources.usbdp.reg)?;
-    let u2phy_grf = map_phandle_reg(fdt, resources.usbdp.u2phy_grf, "rockchip,u2phy-grf")?;
-    let usb_grf = map_phandle_reg(fdt, resources.usbdp.usb_grf, "rockchip,usb-grf")?;
-    let usbdpphy_grf = map_phandle_reg(fdt, resources.usbdp.usbdpphy_grf, "rockchip,usbdpphy-grf")?;
-    let vo_grf = map_phandle_reg(fdt, resources.usbdp.vo_grf, "rockchip,vo-grf")?;
+    let phy = match &resources.phy {
+        HostPhyResources::Usbdp(dp) => DwcPhy::Usbdp(
+            map_reg(dp.reg)?,
+            UdphyParam {
+                id: dp.id,
+                u2phy_grf: map_phandle_reg(fdt, dp.u2phy_grf, "rockchip,u2phy-grf")?,
+                usb_grf: map_phandle_reg(fdt, dp.usb_grf, "rockchip,usb-grf")?,
+                usbdpphy_grf: map_phandle_reg(fdt, dp.usbdpphy_grf, "rockchip,usbdpphy-grf")?,
+                vo_grf: map_phandle_reg(fdt, dp.vo_grf, "rockchip,vo-grf")?,
+                dp_lane_mux: &dp.dp_lane_mux,
+                rst_list: &dp.resets,
+            },
+        ),
+        HostPhyResources::Rk3576Usb2Only {
+            pipe_grf,
+            phy_grf,
+            reset,
+        } => DwcPhy::Rk3576Usb2Only {
+            pipe_grf: map_phandle_reg(fdt, *pipe_grf, "rockchip,pipe-grf")?,
+            phy_grf: map_phandle_reg(fdt, *phy_grf, "rockchip,pipe-phy-grf")?,
+            reset: reset.line(),
+        },
+    };
     let usb2phy_grf = map_phandle_reg(fdt, resources.usb2.grf, "usb2phy-grf")?;
 
     let usb2_port = Usb2PhyPortId::from_node_name(&resources.usb2.port_name).ok_or_else(|| {
@@ -138,15 +166,6 @@ fn probe(probe: ProbeFdt<'_>) -> Result<(), OnProbeError> {
     let host = crab_usb::USBHost::new_dwc(DwcNewParams {
         ctrl,
         phy,
-        phy_param: UdphyParam {
-            id: resources.usbdp.id,
-            u2phy_grf,
-            usb_grf,
-            usbdpphy_grf,
-            vo_grf,
-            dp_lane_mux: &resources.usbdp.dp_lane_mux,
-            rst_list: &resources.usbdp.resets,
-        },
         usb2_phy_param: Usb2PhyParam {
             reg: resources.usb2.reg,
             port_kind: usb2_port,
@@ -166,7 +185,12 @@ fn probe(probe: ProbeFdt<'_>) -> Result<(), OnProbeError> {
     })?;
 
     let node_name = probe.info().node.name().to_string();
-    let irq = probe.register_usb_host(DRIVER_NAME, host)?;
+    let irq = match resources.phy {
+        HostPhyResources::Usbdp(_) => probe.register_usb_host(DRIVER_NAME, host)?,
+        HostPhyResources::Rk3576Usb2Only { .. } => {
+            probe.register_usb_host_with_root_hub_speed(DRIVER_NAME, host, Speed::High)?
+        }
+    };
     info!(
         "DWC xHCI driver initialized successfully for {} with irq {:?}",
         node_name, irq
@@ -183,7 +207,6 @@ fn collect_resources(info: &FdtInfo<'_>, fdt: &Fdt) -> Result<DwcResources, OnPr
         .ok_or_else(|| OnProbeError::other(format!("[{}] has no reg", info.node.name())))?;
     let (usb2_port, usbdp_port) = parse_phys(info.node.as_node())?;
     let usb2 = collect_usb2_phy(fdt, usb2_port)?;
-    let usbdp = collect_usbdp_phy(fdt, usbdp_port)?;
 
     let mut clocks = Vec::new();
     if let Some(parent) = info.node.parent() {
@@ -192,15 +215,72 @@ fn collect_resources(info: &FdtInfo<'_>, fdt: &Fdt) -> Result<DwcResources, OnPr
     }
     clocks.extend(info.clock_lines()?);
     clocks.extend(usb2.clocks.iter().cloned());
-    clocks.extend(usbdp.clocks.iter().cloned());
+    let phy = if usb2.reg == 0x2000 {
+        collect_rk3576_otg1(info.node.as_node(), fdt, usb2.grf, usbdp_port, &mut clocks)?
+    } else {
+        let dp = collect_usbdp_phy(fdt, usbdp_port)?;
+        clocks.extend(dp.clocks.iter().cloned());
+        HostPhyResources::Usbdp(dp)
+    };
 
     Ok(DwcResources {
         ctrl,
         clocks,
         ctrl_resets: parse_resets(info.node)?,
         usb2,
-        usbdp,
+        phy,
         params: parse_dwc_params(info.node.as_node()),
+    })
+}
+
+// The second RK3576 host refers directly to a Naneng PHY with one
+// PHY_TYPE_USB3 argument. It has no USBDP port or display lane registers.
+fn collect_rk3576_otg1(
+    node: &Node,
+    fdt: &Fdt,
+    usb2_grf: Phandle,
+    combo: Phandle,
+    clocks: &mut Vec<ClockLine>,
+) -> Result<HostPhyResources, OnProbeError> {
+    let phy = fdt
+        .get_by_phandle(combo)
+        .ok_or_else(|| OnProbeError::other("missing combo PHY"))?;
+    let grf = fdt
+        .get_by_phandle(usb2_grf)
+        .ok_or_else(|| OnProbeError::other("missing USB2 GRF"))?;
+    let usb_mode = node
+        .get_property("phys")
+        .is_some_and(|p| p.get_u32_iter().skip(2).eq([4]));
+    if !node.compatibles().any(|c| c == "rockchip,rk3576-dwc3")
+        || !phy
+            .as_node()
+            .compatibles()
+            .any(|c| c == "rockchip,rk3576-naneng-combphy")
+        || !grf
+            .as_node()
+            .compatibles()
+            .any(|c| c == "rockchip,rk3576-usb2phy-grf")
+        || !usb_mode
+        || !grf
+            .regs()
+            .into_iter()
+            .next()
+            .is_some_and(|r| r.size.unwrap_or(0) >= 0x2084)
+    {
+        return Err(OnProbeError::other("unsupported OTG1 PHY binding"));
+    }
+    let pipe_grf = required_phandle_prop(phy.as_node(), "rockchip,pipe-grf", phy.name())?;
+    let phy_grf = required_phandle_prop(phy.as_node(), "rockchip,pipe-phy-grf", phy.name())?;
+    let reset = parse_resets(phy)?
+        .into_iter()
+        .find(|rst| rst.name() == "combphy")
+        .ok_or_else(|| OnProbeError::other("missing combphy reset"))?;
+    // Only the USB2 path is used. Leave the PLL rate selected by firmware.
+    clocks.extend(clock_lines(phy)?);
+    Ok(HostPhyResources::Rk3576Usb2Only {
+        pipe_grf,
+        phy_grf,
+        reset,
     })
 }
 

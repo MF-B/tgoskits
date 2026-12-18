@@ -1,0 +1,61 @@
+DUAL QUERY 0 327530 1 2 2 2 2 5
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/004 a69c:8d80
+USB /dev/bus/usb/002/005 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=327560 elapsed_ms=5
+PASS ESP32 stationary GET_STATUS
+DUAL REPLY 0 327578 1 2 2 2 2 5
+DUAL UNPLUG 1 329085 1 2 2 2 2 5
+DUAL REMOVED 1 330418 1 2 2 2 0 0
+DUAL INSERT 1 333428 1 2 2 2 0 0
+DUAL ENUM 1 335110 1 2 2 2 2 6
+DUAL QUERY 1 335111 1 2 2 2 2 6
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/004 a69c:8d80
+USB /dev/bus/usb/002/006 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=335138 elapsed_ms=4
+PASS ESP32 stationary GET_STATUS
+DUAL REPLY 1 335156 1 2 2 2 2 6
+DUAL UNPLUG 2 336664 1 2 2 2 2 6
+DUAL REMOVED 2 339163 1 2 2 2 0 0
+DUAL INSERT 2 342179 1 2 2 2 0 0
+DUAL ENUM 2 350846 1 2 2 2 2 7
+DUAL QUERY 2 350847 1 2 2 2 2 7
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/004 a69c:8d80
+USB /dev/bus/usb/002/007 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=350877 elapsed_ms=7
+PASS ESP32 stationary GET_STATUS
+DUAL REPLY 2 350898 1 2 2 2 2 7
+DUAL UNPLUG 3 352409 1 2 2 2 2 7
+DUAL REMOVED 3 355173 1 2 2 2 0 0
+DUAL INSERT 3 358186 1 2 2 2 0 0
+DUAL ENUM 3 359870 1 2 2 2 2 8
+DUAL QUERY 3 359871 1 2 2 2 2 8
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/004 a69c:8d80
+USB /dev/bus/usb/002/008 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=359897 elapsed_ms=7
+PASS ESP32 stationary GET_STATUS
+DUAL REPLY 3 359915 1 2 2 2 2 8
+DUAL_DONE 510

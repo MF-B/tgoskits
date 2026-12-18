@@ -106,6 +106,7 @@ pub enum ProbedDeviceInfoOp {
 }
 
 #[cfg(any(kmod, umod))]
+#[derive(Default)]
 pub struct ProbeChangesOp {
     pub connected: Vec<ProbedDeviceInfoOp>,
     pub disconnected: Vec<usize>,

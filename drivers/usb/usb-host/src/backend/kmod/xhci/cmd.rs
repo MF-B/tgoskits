@@ -51,8 +51,10 @@ impl CommandRing {
         let fur = {
             // SAFETY: command submission excludes local xHCI event re-entry.
             let mut inner = unsafe { self.0.lock_raw() };
-            let trb_addr = inner.ring.enque_command(trb);
-            let fur = inner.ring.take_finished_future(trb_addr);
+            let fur = inner
+                .ring
+                .try_enque_command(trb)
+                .ok_or(TransferError::QueueFull)?;
             wmb();
             inner
                 .reg

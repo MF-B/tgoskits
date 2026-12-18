@@ -85,10 +85,53 @@ impl NamedResetLine {
     }
 }
 
+/// PHY resources selected by the platform for a DWC3 host.
+pub enum DwcPhy<'a> {
+    /// USB/DisplayPort shared lanes.
+    Usbdp(Mmio, UdphyParam<'a>),
+    /// RK3576 OTG1 in USB 2.0 mode. Both GRFs are mapped by the platform.
+    Rk3576Usb2Only {
+        pipe_grf: Mmio,
+        phy_grf: Mmio,
+        reset: Arc<dyn ResetLine>,
+    },
+}
+
+enum HostPhy {
+    Usbdp(Udphy),
+    Rk3576Usb2Only {
+        pipe_grf: udphy::regmap::Regmap,
+        phy_grf: udphy::regmap::Regmap,
+        reset: Arc<dyn ResetLine>,
+    },
+}
+
+impl HostPhy {
+    async fn setup(&mut self, kernel: &Kernel) -> Result<()> {
+        match self {
+            Self::Usbdp(phy) => phy.setup(kernel).await,
+            Self::Rk3576Usb2Only {
+                pipe_grf,
+                phy_grf,
+                reset,
+            } => {
+                // RK3576 PHP_GRF OTG1_CON: select the USB2-only PIPE status.
+                // GRF writes use the upper 16 bits as a write mask.
+                reset.assert();
+                pipe_grf.reg_write(0x38, 0xffff_0189);
+                phy_grf.reg_write(0x00, 0x003f_0004);
+                reset.deassert();
+                phy_grf.reg_write(0x14, 0x0003_0003);
+                info!("DWC3: RK3576 OTG1 USB2-only mode");
+                Ok(())
+            }
+        }
+    }
+}
+
 pub struct DwcNewParams<'a> {
     pub ctrl: Mmio,
-    pub phy: Mmio,
-    pub phy_param: UdphyParam<'a>,
+    pub phy: DwcPhy<'a>,
     pub usb2_phy_param: Usb2PhyParam<'a>,
     pub rst_list: &'a [NamedResetLine],
     pub params: DwcParams,
@@ -140,7 +183,7 @@ pub struct DwcParams {
 /// 全局寄存器区域 (0xc100 - 0xcfff) 包含 DWC3 特定配置。
 pub struct Dwc {
     xhci: Xhci,
-    usb3_phy: Udphy,
+    usb3_phy: HostPhy,
     usb2_phy: Usb2Phy,
     dwc_regs: Dwc3Regs,
     rsts: BTreeMap<String, Arc<dyn ResetLine>>,
@@ -157,8 +200,19 @@ impl Dwc {
         params.params.max_speed = Speed::Full;
         let xhci = Xhci::new(params.ctrl, params.dma, params.kernel)?;
 
-        let phy = Udphy::new(params.phy, params.phy_param);
-        let usb2_phy = Usb2Phy::new(params.usb2_phy_param, xhci.kernel().clone());
+        let phy = match params.phy {
+            DwcPhy::Usbdp(base, config) => HostPhy::Usbdp(Udphy::new(base, config)),
+            DwcPhy::Rk3576Usb2Only {
+                pipe_grf,
+                phy_grf,
+                reset,
+            } => HostPhy::Rk3576Usb2Only {
+                pipe_grf: udphy::regmap::Regmap::new(pipe_grf),
+                phy_grf: udphy::regmap::Regmap::new(phy_grf),
+                reset,
+            },
+        };
+        let usb2_phy = Usb2Phy::new(params.usb2_phy_param, xhci.kernel().clone())?;
 
         let dwc_regs = unsafe { Dwc3Regs::new(mmio_base) };
 

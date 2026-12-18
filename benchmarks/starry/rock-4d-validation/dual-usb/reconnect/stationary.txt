@@ -1,0 +1,85 @@
+FOUND camera 1e45:8022 /dev/bus/usb/001/002 node=1
+FOUND hub 1a40:0101 /dev/bus/usb/002/002 node=1
+FOUND esp 303a:1001 /dev/bus/usb/002/003 node=1
+PATH_BUS separate-from-hub (confirm wiring with xHCI log)
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=205916 elapsed_ms=4
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=206170 elapsed_ms=8
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=206428 elapsed_ms=8
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=206686 elapsed_ms=7
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=206943 elapsed_ms=8
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=207201 elapsed_ms=6
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 1
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=207257 elapsed_ms=7
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 2
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=207314 elapsed_ms=6
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 3
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=207362 elapsed_ms=4
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 4
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=207408 elapsed_ms=6
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 5
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=207456 elapsed_ms=6
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 6
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=207505 elapsed_ms=6
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 7
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=207553 elapsed_ms=6
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 8
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=207602 elapsed_ms=6
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 9
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=207654 elapsed_ms=4
+PASS ESP32 stationary GET_STATUS
+OPEN_TEST 10
+USB /dev/bus/usb/002/003 303a:1001
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=207704 elapsed_ms=6
+PASS ESP32 stationary GET_STATUS
+FOUND camera 1e45:8022 /dev/bus/usb/001/002 node=1
+FOUND hub 1a40:0101 /dev/bus/usb/002/002 node=1
+FOUND esp 303a:1001 /dev/bus/usb/002/003 node=1
+PATH_BUS separate-from-hub (confirm wiring with xHCI log)
+SERIES_DONE
+B15_DONE=0

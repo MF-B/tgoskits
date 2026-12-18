@@ -104,6 +104,11 @@ pub(crate) fn new_usbfs() -> StarryResult<Option<Filesystem>> {
         .spawn(move || manager::usbfs_refresh_task(refresh_manager.clone()))
         .expect("failed to spawn kernel thread");
 
+    let hub_manager = manager.clone();
+    crate::task::kernel_thread_builder("usbfs-hubs".to_owned())
+        .spawn(move || manager::hub_poll_task(hub_manager.clone()))
+        .expect("failed to spawn hub poll thread");
+
     Ok(Some(create_filesystem(manager)))
 }
 
@@ -230,12 +235,11 @@ pub(crate) fn open_usbfs_file(
         .downcast_ref::<tree::UsbDeviceOps>()
         .ok_or(crate::StarryError::InvalidInput)?;
     let manager = manager().ok_or(crate::StarryError::NoSuchDevice)?;
-    let (snapshot, generation) = manager
-        .device_snapshot_with_generation(ops.bus_num, ops.device_num)
+    let poll_urbs = Arc::new(PollSet::new());
+    let generation = ops.generation;
+    let snapshot = manager
+        .open_file_snapshot(ops.bus_num, ops.device_num, generation, &poll_urbs)
         .ok_or(crate::StarryError::NoSuchDevice)?;
-    if generation != ops.generation {
-        return Err(StarryError::NoSuchDevice);
-    }
     Ok(Arc::new(UsbDeviceFile {
         base: KernelFile::new(file, open_flags),
         manager,
@@ -248,7 +252,7 @@ pub(crate) fn open_usbfs_file(
         claimed_interfaces: RawSpinLock::new(Default::default()),
         submitted_urbs: Arc::new(Mutex::new(VecDeque::new())),
         pending_urbs: Arc::new(RawSpinLock::new(VecDeque::new())),
-        poll_urbs: Arc::new(PollSet::new()),
+        poll_urbs,
         urb_worker: Arc::new(UrbWorker::new()),
     }))
 }
@@ -396,8 +400,7 @@ impl UsbDeviceFile {
     fn ensure_current(&self) -> StarryResult<()> {
         if self
             .manager
-            .device_snapshot_with_generation(self.bus_num, self.device_num)
-            .is_some_and(|(_, generation)| generation == self.generation)
+            .is_current(self.bus_num, self.device_num, self.generation)
         {
             Ok(())
         } else {
@@ -1330,18 +1333,25 @@ impl UsbDeviceFile {
                 current,
                 crate::task::future::poll_exclusive(
                     || {
+                        if self.ensure_current().is_err() {
+                            return Poll::Ready(None);
+                        }
                         self.collect_submitted_urbs(None);
                         self.pending_urbs
                             .lock_irqsave()
                             .pop_front()
-                            .map_or(Poll::Pending, Poll::Ready)
+                            .map_or(Poll::Pending, |urb| Poll::Ready(Some(urb)))
                     },
                     |registrar| unsafe {
-                        registrar.register_exclusive(&self.poll_urbs, IoEvents::IN | IoEvents::OUT)
+                        registrar.register_exclusive(
+                            &self.poll_urbs,
+                            IoEvents::IN | IoEvents::OUT | IoEvents::ALWAYS_POLL,
+                        )
                     },
                 ),
             )
             .into_result()?
+            .ok_or(StarryError::NoSuchDevice)?
         };
         let user_urb_ptr = completed.user_urb_ptr;
         self.write_completed_urb(current, completed)?;
@@ -1517,8 +1527,27 @@ impl FileLike for UsbDeviceFile {
     }
 }
 
+impl UsbDeviceFile {
+    // Register before checking again so a concurrent unplug cannot be lost.
+    fn recheck_poll(&self) {
+        let ready = self.poll();
+        // SAFETY: Registration is task-only. poll() released all locks, and
+        // only a permanent disconnect may wake every exclusive waiter.
+        if ready.intersects(IoEvents::ALWAYS_POLL) {
+            unsafe { self.poll_urbs.wake_all(ready) };
+        } else if !ready.is_empty() {
+            unsafe { self.poll_urbs.wake(ready) };
+        }
+    }
+}
+
 impl Pollable for UsbDeviceFile {
     fn poll(&self) -> IoEvents {
+        // libusb handles disconnect via POLLERR. A stale fd can no longer
+        // reap completions, even if this bus address has been reused.
+        if self.ensure_current().is_err() {
+            return IoEvents::ERR | IoEvents::HUP;
+        }
         self.collect_submitted_urbs(None);
         if self.pending_urbs.lock_irqsave().is_empty() {
             IoEvents::empty()
@@ -1528,15 +1557,9 @@ impl Pollable for UsbDeviceFile {
     }
 
     unsafe fn register_shared(&self, sink: &mut dyn SharedRegistrationSink, events: IoEvents) {
-        let interests = events & (IoEvents::IN | IoEvents::OUT);
-        if interests.is_empty() {
-            return;
-        }
+        let interests = (events & (IoEvents::IN | IoEvents::OUT)) | IoEvents::ALWAYS_POLL;
         unsafe { sink.register_shared(&self.poll_urbs, interests) };
-        self.collect_submitted_urbs(None);
-        if !self.pending_urbs.lock_irqsave().is_empty() {
-            unsafe { self.poll_urbs.wake(IoEvents::IN | IoEvents::OUT) };
-        }
+        self.recheck_poll();
     }
 
     unsafe fn register_exclusive(
@@ -1544,15 +1567,9 @@ impl Pollable for UsbDeviceFile {
         sink: &mut dyn ExclusiveRegistrationSink,
         events: IoEvents,
     ) {
-        let interests = events & (IoEvents::IN | IoEvents::OUT);
-        if interests.is_empty() {
-            return;
-        }
+        let interests = (events & (IoEvents::IN | IoEvents::OUT)) | IoEvents::ALWAYS_POLL;
         unsafe { sink.register_exclusive(&self.poll_urbs, interests) };
-        self.collect_submitted_urbs(None);
-        if !self.pending_urbs.lock_irqsave().is_empty() {
-            unsafe { self.poll_urbs.wake(IoEvents::IN | IoEvents::OUT) };
-        }
+        self.recheck_poll();
     }
 }
 
@@ -2180,7 +2197,7 @@ mod reap_tests {
 
     // Only the controller result is synthetic. The file, fd table, user MM,
     // completion collection, ioctl dispatch and user copies are real.
-    fn device_file() -> Arc<UsbDeviceFile> {
+    pub(super) fn device_file() -> Arc<UsbDeviceFile> {
         let manager = Arc::new(UsbFsManager::new(vec![manager::UsbHostState {
             device_id: rdrive::DeviceId::from(0),
             bus_num: 1,
@@ -2195,7 +2212,11 @@ mod reap_tests {
             ax_fs_ng::File::open(&context, "/001/001").unwrap(),
             O_RDONLY,
         );
-        let (snapshot, generation) = manager.device_snapshot_with_generation(1, 1).unwrap();
+        let poll_urbs = Arc::new(PollSet::new());
+        let generation = 0;
+        let snapshot = manager
+            .open_file_snapshot(1, 1, generation, &poll_urbs)
+            .unwrap();
         Arc::new(UsbDeviceFile {
             base,
             manager,
@@ -2208,7 +2229,7 @@ mod reap_tests {
             claimed_interfaces: RawSpinLock::new(Default::default()),
             submitted_urbs: Arc::new(Mutex::new(VecDeque::new())),
             pending_urbs: Arc::new(RawSpinLock::new(VecDeque::new())),
-            poll_urbs: Arc::new(PollSet::new()),
+            poll_urbs,
             urb_worker: Arc::new(UrbWorker::new()),
         })
     }

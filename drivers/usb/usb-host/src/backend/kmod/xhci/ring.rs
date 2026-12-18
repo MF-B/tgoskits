@@ -204,10 +204,13 @@ impl<R> SendRing<R> {
         Ok(Self { ring, finished })
     }
 
-    pub fn enque_command(&mut self, trb: command::Allowed) -> BusAddr {
-        let addr = self.ring.enque_command(trb);
-        self.finished.clear_finished(addr);
-        addr
+    pub fn try_enque_command(&mut self, trb: command::Allowed) -> Option<TWaiter<R>> {
+        // Reserve before exposing a new command or advancing the cycle.
+        let addr = self.ring.trb_bus_addr(self.ring.i);
+        let waiter = self.finished.try_take_waiter(addr)?;
+        let queued = self.ring.enque_command(trb);
+        debug_assert_eq!(addr, queued);
+        Some(waiter)
     }
 
     pub fn enque_transfer(&mut self, trb: transfer::Allowed) -> BusAddr {
@@ -236,10 +239,6 @@ impl<R> SendRing<R> {
         mb();
         self.ring.set_transfer_trb(first_index, visible_first);
         addrs
-    }
-
-    pub fn take_finished_future(&self, addr: BusAddr) -> TWaiter<R> {
-        self.finished.take_waiter(addr)
     }
 
     pub fn finished_handle(&self) -> Finished<R> {

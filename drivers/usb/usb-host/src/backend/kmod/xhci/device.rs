@@ -50,6 +50,7 @@ pub struct Device {
     current_config_value: Option<u8>,
     config_desc: Vec<ConfigurationDescriptor>,
     port_speed: Speed,
+    hci_version: u16,
     eps: BTreeMap<u8, EndpointHandle>,
     ep_interfaces: BTreeMap<u8, u8>,
     interface_alternates: BTreeMap<u8, u8>,
@@ -67,7 +68,20 @@ impl Device {
             if is_64 { "64-bit" } else { "32-bit" }
         );
         let dma = host.kernel.clone();
-        let ctx = host.dev_mut()?.new_ctx(slot_id, is_64, &dma)?;
+        let ctx = match host
+            .dev_mut()
+            .and_then(|list| list.new_ctx(slot_id, is_64, &dma))
+        {
+            Ok(ctx) => ctx,
+            Err(err) => {
+                host.cmd
+                    .cmd_request(command::Allowed::DisableSlot(
+                        *command::DisableSlot::default().set_slot_id(slot_id.into()),
+                    ))
+                    .await?;
+                return Err(err);
+            }
+        };
         let bell = host.new_slot_bell(slot_id);
         let bell = Arc::new(RawSpinLock::new(bell));
         // let port_speed = host.port_speed(port);
@@ -84,6 +98,7 @@ impl Device {
             current_config_value: None,
             config_desc: vec![],
             port_speed: Speed::Full,
+            hci_version: host.reg.read().capability.hciversion.read_volatile().get(),
             eps: BTreeMap::new(),
             ep_interfaces: BTreeMap::new(),
             interface_alternates: BTreeMap::new(),
@@ -124,18 +139,34 @@ impl Device {
 
         let ep = self.create_registered_ep(Dci::CTRL)?;
         self.ctrl_ep = Some(EndpointHandle::new(EndpointInfo::control(), ep));
-        self.address(host, info).await?;
+        self.address(host, info).await.inspect_err(|err| {
+            warn!(
+                "xHCI: address failed for slot {} root {} port {} {:?}: {err:?}",
+                self.id.as_u8(),
+                info.root_port_id,
+                info.port_id,
+                info.port_speed
+            );
+        })?;
         // self.dump_device_out();
-        let base = self.get_device_descriptor_base().await?;
+        let base = self.get_device_descriptor_base().await.inspect_err(|err| {
+            warn!(
+                "xHCI: initial descriptor failed on slot {}: {err:?}",
+                self.id.as_u8()
+            );
+        })?;
         debug!("Device Descriptor Base: {:#x?}", base);
 
         self.setup_max_packet(base).await?;
 
-        // 读取当前配置（应该返回 0，表示未配置）
-        let current_config = self.get_configuration().await?;
-        debug!("Current configuration value: {}", current_config);
-
         self.read_descriptor().await?;
+        info!(
+            "xHCI slot {}: {:04x}:{:04x} {:?}",
+            self.id.as_u8(),
+            self.desc.vendor_id,
+            self.desc.product_id,
+            self.port_speed
+        );
 
         // 读取所有配置描述符
         for i in 0..self.desc.num_configurations {
@@ -280,7 +311,7 @@ impl Device {
 
                     slot_context.set_parent_hub_slot_id(slot_id);
                     slot_context.set_parent_port_number(tt_port);
-                    debug!(
+                    info!(
                         "Setting parent_port_number (TT): {}, parent_hub_slot_id: {}",
                         tt_port, slot_id
                     );
@@ -351,6 +382,9 @@ impl Device {
             .await?;
 
         debug!("Address slot ok {result:x?}");
+        // Allow the device to transition from Default to Address state
+        // before issuing the first descriptor request (USB 2.0, 9.2.6.3).
+        self.kernel.delay(core::time::Duration::from_millis(2));
 
         Ok(())
     }
@@ -378,12 +412,6 @@ impl Device {
         let desc = unsafe { (data.as_ptr() as *const DeviceDescriptorBase).read_unaligned() };
 
         Ok(desc)
-    }
-
-    async fn get_configuration(&mut self) -> Result<u8> {
-        let val = self.control_endpoint_mut().get_configuration().await?;
-        self.current_config_value = Some(val);
-        Ok(val)
     }
 
     async fn _set_configuration(&mut self, configuration_value: u8) -> Result {
@@ -1022,7 +1050,6 @@ impl Device {
             // 0 = 8 FS bit times, 1 = 16 FS bit times, 2 = 24 FS bit times, 3 = 32 FS bit times
             // 只对 High Speed Hub 设置 TT 思考时间
             if matches!(self.port_speed, Speed::High) {
-                // params.tt_think_time_ns 已经是转换后的值 (0, 666, 1333, 1999)
                 // 需要转换为 xHCI 寄存器值
                 let think_time = if params.tt_think_time_ns > 0 {
                     ((params.tt_think_time_ns / 666) - 1) as u8
@@ -1037,8 +1064,15 @@ impl Device {
             }
         });
 
-        self.evaluate().await?;
-        Ok(())
+        // Evaluate Context cannot publish the Hub flag, port count or TT
+        // information on modern xHCI. Program the slot before addressing
+        // children, as in Linux xhci_update_hub_device.
+        if self.hci_version > 0x95 {
+            mb();
+            self.configure_endpoint().await
+        } else {
+            self.evaluate().await
+        }
     }
 }
 

@@ -1,0 +1,135 @@
+
+wrap.log sha256 cf3cad4d0e0179c561d4c66bcc8f99c6ef7437583ed8ef2b760ee52609bab94f
+OPEN 1
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/003 303a:1001
+USB /dev/bus/usb/002/004 a69c:8d80
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=1034127 elapsed_ms=7
+PASS ESP32 stationary GET_STATUS
+OPEN 130
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/003 303a:1001
+USB /dev/bus/usb/002/004 a69c:8d80
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=1040913 elapsed_ms=7
+PASS ESP32 stationary GET_STATUS
+OPEN 260
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/003 303a:1001
+USB /dev/bus/usb/002/004 a69c:8d80
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=1047986 elapsed_ms=7
+PASS ESP32 stationary GET_STATUS
+verified: opens=260 status_ok=260 elapsed_ms=4..10 last_start_minus_first_ms=13859
+
+s128f15.tgz sha256 ae515ffe2832c59d3edbcc6da28123982fae9ca5f1f5ff47f303daf8b21f3af1
+
+solo
+before.txt sha256 2b2be09d67740c0fac1c2bdb556f231670861d281aee7870377b128597bb339d
+FOUND camera 1e45:8022 /dev/bus/usb/001/002 node=1
+FOUND hub 1a40:0101 /dev/bus/usb/002/002 node=1
+FOUND esp 303a:1001 /dev/bus/usb/002/003 node=1
+PATH_BUS separate-from-hub (confirm wiring with xHCI log)
+events.txt sha256 d9e5317250ccc8e8a819bfa5f81eb17444dde6b1d820b1c40a9b744a9a2b0373
+TEST solo 15 640 480 900
+CAM 1 2 1e45:8022
+MODE 1 2 333333
+MODE 1 2 400000
+MODE 1 2 666666
+MODE 1 2 1000000
+CTRL PROBE_SET 1 1 2 666666 26 26
+CTRL PROBE_GET 1 1 2 666666 26 26
+CTRL COMMIT_SET 1 1 2 666666 26 26
+STREAM 1485023 666666 614400 512 iso 81 2 512 128
+RAW_STATS 3758 0
+USB_STATS 3758 481024 0 0 0 0 0
+SUMMARY 900 900 0 0 0 82 82 59967 0 0
+order.txt sha256 0a6aa8bb36792c326b970510194d44ccdbf58ca0fcd4772787c343319965933d
+ORDER_STATS 3766 3758 0 0 0
+frames.txt sha256 89bdc59485d2ae83300103de1613b9d3b766be4c1aae8bacc4e82a78f93adec5
+1 1 1485188 64634 1 116747955 0 0 0 0
+450 450 1515123 64684 1 117437614 0 0 0 0
+900 900 1545155 64490 1 117515501 0 0 0 0
+after.txt sha256 2b2be09d67740c0fac1c2bdb556f231670861d281aee7870377b128597bb339d
+FOUND camera 1e45:8022 /dev/bus/usb/001/002 node=1
+FOUND hub 1a40:0101 /dev/bus/usb/002/002 node=1
+FOUND esp 303a:1001 /dev/bus/usb/002/003 node=1
+PATH_BUS separate-from-hub (confirm wiring with xHCI log)
+
+cdc
+before.txt sha256 2b2be09d67740c0fac1c2bdb556f231670861d281aee7870377b128597bb339d
+FOUND camera 1e45:8022 /dev/bus/usb/001/002 node=1
+FOUND hub 1a40:0101 /dev/bus/usb/002/002 node=1
+FOUND esp 303a:1001 /dev/bus/usb/002/003 node=1
+PATH_BUS separate-from-hub (confirm wiring with xHCI log)
+events.txt sha256 4c46be9da57400c1797d82f2769fcd7ab161b491bea462bd5c472ce2b4fbcd90
+TEST cdc 15 640 480 900
+CAM 1 2 1e45:8022
+MODE 1 2 333333
+MODE 1 2 400000
+MODE 1 2 666666
+MODE 1 2 1000000
+CTRL PROBE_SET 1 1 2 666666 26 26
+CTRL PROBE_GET 1 1 2 666666 26 26
+CTRL COMMIT_SET 1 1 2 666666 26 26
+STREAM 1547574 666666 614400 512 iso 81 2 512 128
+QUERY 1 1547907
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/003 303a:1001
+USB /dev/bus/usb/002/005 a69c:8d80
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=1547938 elapsed_ms=7
+PASS ESP32 stationary GET_STATUS
+REPLY 1 1547959 0
+...
+QUERY 179 1607542
+USB /dev/bus/usb/001/001 1d6b:0003
+USB /dev/bus/usb/001/002 1e45:8022
+USB /dev/bus/usb/002/001 1d6b:0002
+USB /dev/bus/usb/002/002 1a40:0101
+USB /dev/bus/usb/002/003 303a:1001
+USB /dev/bus/usb/002/005 a69c:8d80
+CDC data=1 tx=01 rx=81
+GET_STATUS TX aa 55 21 00 21
+STATUS RX aa 55 91 07 00 00 00 00 00 00 00 96 xor=OK state=0 rpm0=0 rpm1=0 distActive=0 result=0 start_ms=1607569 elapsed_ms=4
+PASS ESP32 stationary GET_STATUS
+REPLY 179 1607588 0
+RAW_STATS 3758 0
+USB_STATS 3758 481024 0 0 0 0 0
+SUMMARY 900 900 0 0 0 82 82 59973 179 0
+order.txt sha256 0a6aa8bb36792c326b970510194d44ccdbf58ca0fcd4772787c343319965933d
+ORDER_STATS 3766 3758 0 0 0
+frames.txt sha256 671dc091c3a7c2e478499cb66b82078d388cd62d5aff07fe49ef9c83ec40da93
+1 1 1547734 64478 1 116728331 0 0 0 0
+450 450 1577675 64414 1 117237640 0 0 0 0
+900 900 1607707 64364 1 117391772 0 0 0 0
+after.txt sha256 2b2be09d67740c0fac1c2bdb556f231670861d281aee7870377b128597bb339d
+FOUND camera 1e45:8022 /dev/bus/usb/001/002 node=1
+FOUND hub 1a40:0101 /dev/bus/usb/002/002 node=1
+FOUND esp 303a:1001 /dev/bus/usb/002/003 node=1
+PATH_BUS separate-from-hub (confirm wiring with xHCI log)
+
+Host check output
+  solo dt_100ns=666666 observed_fps=14.992 alt=2 B_per_packet=512 valid=900/900 rejected=0 discontinuities=0 gap_ms=82 valid_gap_ms=82 raw_err=0 packets=481024 empty=0
+  order submitted=3766 callbacks=3758 jumps=0 overlapping_submits=0
+  cdc dt_100ns=666666 observed_fps=14.990 alt=2 B_per_packet=512 valid=900/900 rejected=0 discontinuities=0 gap_ms=82 valid_gap_ms=82 raw_err=0 packets=481024 empty=0
+  order submitted=3766 callbacks=3758 jumps=0 overlapping_submits=0
+  GET_STATUS=179 period_ms=333..338
+PASS pair 640x480 nominal=15 fps (optional low-rate diagnostic only)

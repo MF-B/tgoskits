@@ -223,23 +223,24 @@ pub(super) fn snapshot_probed_device(
     next_device_num: &mut u8,
     stable_id_to_device_num: &mut BTreeMap<usize, u8>,
     device: &ProbedDevice,
-) -> UsbDeviceSnapshot {
+) -> Option<UsbDeviceSnapshot> {
     let stable_id = device.id();
     let device_num = match stable_id_to_device_num.get(&stable_id).copied() {
         Some(device_num) => device_num,
         None => {
-            let device_num = *next_device_num;
-            *next_device_num = (*next_device_num).saturating_add(1);
+            let device_num = super::refresh::take_device_number(next_device_num, |candidate| {
+                stable_id_to_device_num.values().any(|n| *n == candidate)
+            })?;
             stable_id_to_device_num.insert(stable_id, device_num);
             device_num
         }
     };
 
-    UsbDeviceSnapshot {
+    Some(UsbDeviceSnapshot {
         bus_num,
         device_num,
         descriptor_blob: serialize_descriptor_blob(device.descriptor(), device.configurations()),
-    }
+    })
 }
 
 fn serialize_descriptor_blob(

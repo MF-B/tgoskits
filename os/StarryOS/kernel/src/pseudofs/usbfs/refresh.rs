@@ -2,6 +2,20 @@
 
 use core::time::Duration;
 
+/// Allocate a usbfs number within one bus's 128-minor range.
+pub(crate) fn take_device_number(next: &mut u8, used: impl Fn(u8) -> bool) -> Option<u8> {
+    // Number one belongs to the synthetic root hub. Never borrow another
+    // host's minors or reuse the number of a still-present sibling.
+    for _ in 2..=127 {
+        let number = *next;
+        *next = if number >= 127 { 2 } else { number + 1 };
+        if !used(number) {
+            return Some(number);
+        }
+    }
+    None
+}
+
 /// Round-robin selection state for USB hosts awaiting topology work.
 #[derive(Debug, Default)]
 pub(crate) struct HostRefreshCursor {
@@ -88,6 +102,16 @@ pub(crate) enum HostRefreshState {
 }
 
 impl HostRefreshState {
+    /// A timer tick is not a latched hardware event. Do not force a second
+    /// pass if a slow reset is already in progress.
+    pub(crate) fn queue_hub_poll(&mut self, has_external_hub: bool) -> bool {
+        if !has_external_hub || *self != Self::Idle {
+            return false;
+        }
+        *self = Self::Queued;
+        true
+    }
+
     /// Coalesces one topology change without creating another probe owner.
     pub(crate) fn mark_dirty(&mut self) {
         *self = match *self {
@@ -139,7 +163,7 @@ impl HostRefreshState {
         self.finish_probe()
     }
 
-    /// Returns whether a non-open host can be selected by the worker.
+    /// Returns whether a host can be selected by the worker.
     pub(crate) const fn is_queued(self) -> bool {
         matches!(self, Self::Queued)
     }
@@ -152,5 +176,33 @@ impl HostRefreshState {
     /// Permanently removes this host from refresh selection.
     pub(crate) fn disable(&mut self) {
         *self = Self::Disabled;
+    }
+}
+
+#[cfg(all(test, not(axtest)))]
+mod tests {
+    use super::{HostRefreshState, take_device_number};
+
+    #[test]
+    fn hub_timer_only_queues_idle_hosts_with_children() {
+        let mut state = HostRefreshState::Idle;
+        assert!(!state.queue_hub_poll(false));
+        assert!(state.queue_hub_poll(true));
+        assert!(state.begin_probe());
+        assert!(!state.queue_hub_poll(true));
+        assert!(!state.finish_probe());
+        state.disable();
+        assert!(!state.queue_hub_poll(true));
+    }
+
+    #[test]
+    fn repeated_replug_never_aliases_a_hub_or_another_bus() {
+        let mut next = 2;
+        let hub = take_device_number(&mut next, |_| false).unwrap();
+        for _ in 0..300 {
+            let child = take_device_number(&mut next, |n| n == hub).unwrap();
+            assert!((2..=127).contains(&child) && child != hub);
+        }
+        assert_eq!(take_device_number(&mut next, |_| true), None);
     }
 }

@@ -111,22 +111,27 @@ impl Usb2Phy {
     ///
     /// * `base` - PHY 寄存器基址
     /// * `param` - 初始化参数
-    pub fn new(param: Usb2PhyParam<'_>, kernel: Kernel) -> Self {
+    pub fn new(param: Usb2PhyParam<'_>, kernel: Kernel) -> Result<Self> {
         // 根据 ID 选择对应的配置
-        let cfg = find_usb2phy_cfg(param.reg);
+        let cfg = PHY_CFGS
+            .iter()
+            .find(|cfg| cfg.reg == param.reg)
+            .ok_or_else(|| {
+                crate::err::USBError::Other(anyhow!("unsupported USB2 PHY offset {:#x}", param.reg))
+            })?;
         // 构建复位映射表
         let mut rsts = BTreeMap::new();
         for reset in param.rst_list.iter() {
             rsts.insert(String::from(reset.name()), reset.line());
         }
 
-        Usb2Phy {
+        Ok(Usb2Phy {
             grf: Regmap::new(param.usb_grf),
             cfg,
             rsts,
             port_kind: param.port_kind,
             kernel,
-        }
+        })
     }
 
     fn write_reg(&self, offset: u32, value: u32) {
@@ -289,18 +294,32 @@ fn rk3588_usb2phy_tuning(phy: &Usb2Phy) -> Result<()> {
     Ok(())
 }
 
-fn find_usb2phy_cfg(reg: usize) -> &'static Usb2PhyCfg {
-    for c in RK3588_PHY_CFGS.iter() {
-        if c.reg == reg {
-            return c;
-        } else {
-            continue;
-        }
+// OTG1 has a separate bank in the shared RK3576 USB2PHY GRF. Avoid
+// touching the live camera on OTG0. Reset only when leaving SIDDQ.
+fn rk3576_otg1_tuning(phy: &Usb2Phy) -> Result<()> {
+    if phy.read_reg(0x2010) & (1 << 13) != 0 {
+        phy.write_reg(0x2010, 1 << 29);
+        phy.reset();
     }
-    unreachable!("unsupported USB2PHY reg: {:#x}", reg)
+    phy.write_reg(0x200c, 0x0f00_0900);
+    phy.write_reg(0x2010, 0x0018_0010);
+    Ok(())
 }
 
-const RK3588_PHY_CFGS: &[Usb2PhyCfg] = &[
+const PHY_CFGS: &[Usb2PhyCfg] = &[
+    Usb2PhyCfg {
+        reg: 0x2000,
+        clkout_ctl: Usb2PhyGrfReg::new(0x2008, 0, 0, 1, 0),
+        port_cfg: [
+            Usb2PhyPortCfg {
+                phy_sus: Usb2PhyGrfReg::new(0x2000, 8, 0, 0, 0x1d1),
+                utmi_ls: Usb2PhyGrfReg::new(0x2080, 5, 4, 0, 1),
+                utmi_iddig: Usb2PhyGrfReg::new(0x2080, 6, 6, 0, 1),
+            },
+            Usb2PhyPortCfg::default(),
+        ],
+        phy_tuning: rk3576_otg1_tuning,
+    },
     Usb2PhyCfg {
         reg: 0x0,
         clkout_ctl: Usb2PhyGrfReg::new(0x0000, 0, 0, 1, 0),
