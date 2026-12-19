@@ -4,7 +4,7 @@ use core::net::Ipv4Addr;
 use ax_net::{
     InterfaceId, SocketOps,
     options::{
-        Configurable, GetSocketOption, Ipv4MulticastInterface, Ipv4MulticastMembership,
+        Configurable, GetSocketOption, Ipv4MulticastInterface, Ipv4MulticastMembership, Linger,
         SetSocketOption, TcpCongestionControl, TcpInfo, TcpInfoOptions, TcpState,
     },
 };
@@ -442,7 +442,7 @@ macro_rules! call_dispatch {
             // smoltcp does not model path-MTU discovery, so it has no wire effect.
             (PROTO_IP, linux_raw_sys::net::IP_MTU_DISCOVER) => IpMtuDiscover as Int<u8>,
             // ---- Not yet implemented (add as needed) ----
-            // (SOL_SOCKET, SO_LINGER) => ...,         // TODO: needs close() linger semantics
+            // SO_LINGER uses a variable output length and is handled separately.
             // (SOL_SOCKET, SO_RCVLOWAT) => ...,       // TODO: needs kernel support
             // (SOL_SOCKET, SO_SNDLOWAT) => ...,       // TODO: needs kernel support
             // (PROTO_TCP, TCP_CORK) => ...,           // TODO: needs smoltcp support
@@ -521,6 +521,27 @@ pub fn sys_getsockopt(
         }
     }
     let socket = Socket::from_fd(fd)?;
+
+    if (level, optname)
+        == (
+            linux_raw_sys::net::SOL_SOCKET,
+            linux_raw_sys::net::SO_LINGER,
+        )
+    {
+        if (optlen as i32) < 0 {
+            return Err(StarryError::InvalidInput);
+        }
+        let mut linger = Linger::default();
+        socket.get_option(GetSocketOption::Linger(&mut linger))?;
+        let value = [i32::from(linger.enabled), linger.seconds as i32];
+        let bytes = bytemuck::bytes_of(&value);
+        let count = bytes.len().min(optlen as usize);
+        if count != 0 {
+            vm_write_slice(current, optval.as_ptr(), &bytes[..count])?;
+        }
+        optlen_ptr.write(current, count as socklen_t)?;
+        return Ok(0);
+    }
 
     // SO_TYPE is normally implied by the kernel socket variant. Raw and Unix
     // transports have multiple Linux-visible socket types, so query their
@@ -779,6 +800,27 @@ pub fn sys_setsockopt(
     }
 
     let socket = Socket::from_fd(fd)?;
+    if (level, optname)
+        == (
+            linux_raw_sys::net::SOL_SOCKET,
+            linux_raw_sys::net::SO_LINGER,
+        )
+    {
+        // Linux struct linger consists of two native signed ints, not a
+        // Rust bool followed by a duration. Ignore trailing input bytes.
+        if (optlen as i32) < size_of::<[i32; 2]>() as i32 {
+            return Err(StarryError::InvalidInput);
+        }
+        let bytes = optval.read_slice(current, size_of::<[i32; 2]>())?;
+        let [on, seconds] = bytemuck::pod_read_unaligned::<[i32; 2]>(&bytes);
+        let linger = Linger {
+            enabled: on != 0,
+            seconds: seconds as u32,
+        };
+        socket.set_option(SetSocketOption::Linger(&linger))?;
+        return Ok(0);
+    }
+
     if level == PROTO_TCP && optname == TCP_INFO {
         return Err(StarryError::from(Errno::ENOPROTOOPT));
     }
