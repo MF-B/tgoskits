@@ -201,6 +201,23 @@ fn first_shrink_preserves_the_default_queue() {
     assert_eq!(capacity(&socket), UDP_RX_BUF_LEN);
     assert_eq!(set_capacity(&socket, SMALL), 2 * SMALL);
     assert!(socket.poll().contains(IoEvents::IN));
+
+    let mut from = SocketAddrEx::Ip("0.0.0.0:0".parse().unwrap());
+    let mut truncated = false;
+    let mut prefix = [0xff; 8];
+    let mut options = RecvOptions {
+        from: Some(&mut from),
+        flags: RecvFlags::PEEK | RecvFlags::TRUNCATE,
+        truncated: Some(&mut truncated),
+        ..RecvOptions::default()
+    };
+    assert_eq!(
+        socket.try_recv(&mut prefix[..], &mut options),
+        Ok(DATAGRAM_LEN)
+    );
+    assert!(truncated);
+    assert_eq!(prefix, datagram(0)[..prefix.len()]);
+    assert_eq!(from.into_ip().unwrap(), SocketAddr::from(link.source));
     assert_eq!(link.drain(&socket), (0..65).collect::<Vec<_>>());
     assert!(!socket.poll().contains(IoEvents::IN));
     link.send_batch(&[49206]);
