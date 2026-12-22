@@ -124,7 +124,10 @@ impl UdpSocket {
         Self {
             handle: SOCKET_SET.add(smol::Socket::new(
                 smol::PacketBuffer::new(
-                    vec![PacketMetadata::EMPTY; UDP_RX_BUF_LEN.div_ceil(UDP_RX_BYTES_PER_PACKET_SLOT)],
+                    vec![
+                        PacketMetadata::EMPTY;
+                        UDP_RX_BUF_LEN.div_ceil(UDP_RX_BYTES_PER_PACKET_SLOT)
+                    ],
                     vec![0; UDP_RX_BUF_LEN],
                 ),
                 smol::PacketBuffer::new(vec![PacketMetadata::EMPTY; 256], vec![0; UDP_TX_BUF_LEN]),
