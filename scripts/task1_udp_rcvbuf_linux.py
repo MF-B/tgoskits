@@ -7,10 +7,10 @@ from pathlib import Path
 
 SMALL = 8 * 1024
 LARGE = 128 * 1024
-PAYLOAD_BYTES = 1024
+PAYLOAD_BYTES = 1000
 BATCH = tuple(
     sequence.to_bytes(4, "big") + bytes([sequence & 0xFF]) * (PAYLOAD_BYTES - 4)
-    for sequence in range(192)
+    for sequence in range(400)
 )
 
 

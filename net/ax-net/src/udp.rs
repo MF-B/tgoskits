@@ -278,21 +278,13 @@ impl UdpSocket {
         };
         let interface_id = match selected {
             Some(interface_id) => interface_id,
-            None => {
-                get_control()
-                    .select_route(&IpAddress::Ipv4(group))?
-                    .interface_id
-            }
+            None => get_control().select_route(&IpAddress::Ipv4(group))?.interface_id,
         };
         if binding.bound_if.is_some_and(|bound| bound != interface_id) {
             return Err(NetError::InvalidInput);
         }
         let interface = interface_by_id(interface_id).ok_or(NetError::NoSuchDevice)?;
-        let source = interface
-            .ipv4
-            .ok_or(NetError::NoSuchDeviceOrAddress)?
-            .address
-            .address();
+        let source = interface.ipv4.ok_or(NetError::NoSuchDeviceOrAddress)?.address.address();
         Ok((interface_id, IpAddress::Ipv4(source)))
     }
 
@@ -321,19 +313,12 @@ impl UdpSocket {
         let interface_id = if request.interface == Ipv4MulticastInterface::default() {
             None
         } else {
-            Some(
-                self.resolve_multicast_interface(request.group, request.interface)?
-                    .0,
-            )
+            Some(self.resolve_multicast_interface(request.group, request.interface)?.0)
         };
         let mut multicast = self.multicast.lock();
-        let index = multicast
-            .memberships
-            .iter()
-            .position(|(group, id)| {
-                *group == request.group && interface_id.is_none_or(|selected| selected == *id)
-            })
-            .ok_or(NetError::NoSuchDeviceOrAddress)?;
+        let index = multicast.memberships.iter().position(|(group, id)| {
+            *group == request.group && interface_id.is_none_or(|selected| selected == *id)
+        }).ok_or(NetError::NoSuchDeviceOrAddress)?;
         let (group, interface_id) = multicast.memberships.swap_remove(index);
         crate::get_service().leave_ipv4_multicast(group, interface_id);
         drop(multicast);
@@ -691,7 +676,7 @@ impl SocketOps for UdpSocket {
         };
 
         request_poll();
-        self.with_smol_socket(|socket| {
+        let mut receive = |socket: &mut smol::Socket| {
             if !socket.can_recv() {
                 // Linux dequeues datagrams before considering SHUT_RD. Its
                 // empty-queue EOF path is reached only by blocking receives;
@@ -776,6 +761,12 @@ impl SocketOps for UdpSocket {
                     }
                 }
             }
+        };
+        self.with_smol_socket(|socket| {
+            let result = receive(socket);
+            // The payload borrow must end before shrinking the ring.
+            socket.reclaim_receive_buffer();
+            result
         })
     }
 
@@ -841,14 +832,8 @@ impl Pollable for UdpSocket {
         let shutdown = self.shutdown_state.load(Ordering::Acquire);
         let mut events = IoEvents::empty();
         self.with_smol_socket(|socket| {
-            events.set(
-                IoEvents::IN,
-                socket.can_recv() || shutdown & RCV_SHUTDOWN != 0,
-            );
-            events.set(
-                IoEvents::OUT,
-                socket.can_send() || shutdown & SEND_SHUTDOWN != 0,
-            );
+            events.set(IoEvents::IN, socket.can_recv() || shutdown & RCV_SHUTDOWN != 0);
+            events.set(IoEvents::OUT, socket.can_send() || shutdown & SEND_SHUTDOWN != 0);
         });
         events.set(IoEvents::RDHUP, shutdown & RCV_SHUTDOWN != 0);
         events.set(IoEvents::HUP, shutdown == SHUTDOWN_MASK);
@@ -919,9 +904,6 @@ impl Drop for UdpSocket {
     }
 }
 
-#[cfg(all(test, feature = "host-test"))]
-mod rcvbuf_tests;
-
 fn get_ephemeral_port() -> NetResult<u16> {
     allocate_ephemeral_port(|port| {
         SOCKET_SET.udp_port_available(IpAddress::Ipv4(Ipv4Addr::UNSPECIFIED), port)
@@ -939,186 +921,4 @@ fn max_payload_len(remote: IpAddress) -> usize {
 }
 
 #[cfg(all(test, feature = "host-test"))]
-mod tests {
-    use smoltcp::{
-        iface::{Config, Interface, PollIngressSingleResult, SocketSet},
-        phy::{Loopback, Medium},
-        time::Instant,
-        wire::{HardwareAddress, IpCidr, Ipv4Address},
-    };
-
-    use super::*;
-
-    const SMALL: usize = 8 * 1024;
-    const LARGE: usize = 128 * 1024;
-    const DATAGRAMS: u32 = 192;
-    const DATAGRAM_LEN: usize = 1024;
-
-    struct InMemoryUdp {
-        device: Loopback,
-        interface: Interface,
-        senders: SocketSet<'static>,
-        sender: SocketHandle,
-        source: IpEndpoint,
-    }
-
-    impl InMemoryUdp {
-        fn new() -> Self {
-            let address = Ipv4Address::new(127, 0, 0, 7);
-            let mut device = Loopback::new(Medium::Ip);
-            let mut interface =
-                Interface::new(Config::new(HardwareAddress::Ip), &mut device, Instant::ZERO);
-            interface.update_ip_addrs(|addrs| addrs.push(IpCidr::new(address.into(), 8)).unwrap());
-
-            let mut senders = SocketSet::new(vec![]);
-            let source = IpEndpoint::new(address.into(), 49200);
-            let mut socket = smol::Socket::new(
-                smol::PacketBuffer::new(vec![PacketMetadata::EMPTY; 1], vec![0; DATAGRAM_LEN]),
-                smol::PacketBuffer::new(vec![PacketMetadata::EMPTY; 1], vec![0; DATAGRAM_LEN]),
-            );
-            socket.bind(source).unwrap();
-            let sender = senders.add(socket);
-            Self {
-                device,
-                interface,
-                senders,
-                sender,
-                source,
-            }
-        }
-
-        fn receiver(&self, port: u16) -> UdpSocket {
-            let receiver = UdpSocket::new();
-            // Bind only the transport endpoint: the test provides its own IP
-            // interface and does not start the global network service.
-            receiver.with_smol_socket(|socket| socket.bind((self.source.addr, port)).unwrap());
-            receiver
-        }
-
-        fn send(&mut self, sequence: u32, ports: &[u16]) {
-            let packet = datagram(sequence);
-            for &port in ports {
-                let target = IpEndpoint::new(self.source.addr, port);
-                self.senders
-                    .get_mut::<smol::Socket>(self.sender)
-                    .send_slice(&packet, target)
-                    .unwrap();
-                self.interface
-                    .poll_egress(Instant::ZERO, &mut self.device, &mut self.senders);
-                let ingress = self.interface.poll_ingress_single(
-                    Instant::ZERO,
-                    &mut self.device,
-                    &mut SOCKET_SET.inner.lock(),
-                );
-                assert_ne!(ingress, PollIngressSingleResult::None);
-            }
-        }
-
-        fn send_batch(&mut self, ports: &[u16]) {
-            for sequence in 0..DATAGRAMS {
-                self.send(sequence, ports);
-            }
-        }
-
-        fn drain(&self, receiver: &UdpSocket) -> Vec<u32> {
-            let mut received = Vec::new();
-            loop {
-                let mut packet = [0; DATAGRAM_LEN];
-                let mut from = SocketAddrEx::Ip("0.0.0.0:0".parse().unwrap());
-                let mut options = RecvOptions {
-                    from: Some(&mut from),
-                    flags: RecvFlags::DONTWAIT,
-                    no_source: None,
-                    cmsg: None,
-                    truncated: None,
-                };
-                match receiver.try_recv(&mut packet[..], &mut options) {
-                    Ok(len) => {
-                        assert_eq!(len, DATAGRAM_LEN);
-                        assert_eq!(from.into_ip().unwrap(), SocketAddr::from(self.source));
-                        let sequence = u32::from_be_bytes(packet[..4].try_into().unwrap());
-                        assert_eq!(packet, datagram(sequence), "sequence {sequence}");
-                        assert!(received.last().is_none_or(|previous| *previous < sequence));
-                        received.push(sequence);
-                    }
-                    Err(NetError::WouldBlock) => return received,
-                    Err(error) => panic!("UDP receive failed: {error}"),
-                }
-            }
-        }
-    }
-
-    fn datagram(sequence: u32) -> [u8; DATAGRAM_LEN] {
-        let mut packet = [sequence as u8; DATAGRAM_LEN];
-        packet[..4].copy_from_slice(&sequence.to_be_bytes());
-        packet
-    }
-
-    fn set_capacity(socket: &UdpSocket, requested: usize) -> usize {
-        socket
-            .set_option(SetSocketOption::ReceiveBuffer(&requested))
-            .unwrap();
-        capacity(socket)
-    }
-
-    fn capacity(socket: &UdpSocket) -> usize {
-        let mut effective = 0;
-        socket
-            .get_option(GetSocketOption::ReceiveBuffer(&mut effective))
-            .unwrap();
-        effective
-    }
-
-    fn record(phase: &str, request: usize, readback: usize, datagrams: &[u32]) {
-        let count = datagrams.len();
-        std::println!(
-            "{phase} request={request} readback={readback} packets={count} payload_bytes={}",
-            count * DATAGRAM_LEN,
-        );
-    }
-
-    #[test]
-    fn udp_receive_capacity_is_per_socket_and_shrink_preserves_datagrams() {
-        const SMALL_PORT: u16 = 49201;
-        const LARGE_PORT: u16 = 49202;
-        let mut link = InMemoryUdp::new();
-        let small = link.receiver(SMALL_PORT);
-        let large = link.receiver(LARGE_PORT);
-        let small_capacity = set_capacity(&small, SMALL);
-        let large_capacity = set_capacity(&large, LARGE);
-        let changed_small = set_capacity(&small, 2 * SMALL);
-        let unchanged_large = capacity(&large);
-        set_capacity(&small, SMALL);
-        std::println!(
-            "independence changed_small={changed_small} unchanged_large={unchanged_large}"
-        );
-
-        link.send_batch(&[SMALL_PORT, LARGE_PORT]);
-        let first_small = link.drain(&small);
-        let first_large = link.drain(&large);
-        record("delayed-small", SMALL, small_capacity, &first_small);
-        record("delayed-large", LARGE, large_capacity, &first_large);
-
-        link.send_batch(&[LARGE_PORT]);
-        let shrunk_capacity = set_capacity(&large, SMALL);
-        link.send(DATAGRAMS, &[LARGE_PORT]);
-        let retained = link.drain(&large);
-        record("shrink-retained", SMALL, shrunk_capacity, &retained);
-
-        link.send_batch(&[LARGE_PORT]);
-        let refilled = link.drain(&large);
-        record("shrink-refill", SMALL, shrunk_capacity, &refilled);
-
-        assert_eq!((small_capacity, large_capacity), (2 * SMALL, 2 * LARGE));
-        assert_eq!((changed_small, unchanged_large), (4 * SMALL, 2 * LARGE));
-        assert_eq!(
-            first_small,
-            (0..(2 * SMALL / DATAGRAM_LEN) as u32).collect::<Vec<_>>()
-        );
-        assert_eq!(first_large, (0..DATAGRAMS).collect::<Vec<_>>());
-        assert!(first_large.len() * DATAGRAM_LEN > UDP_RX_BUF_LEN);
-        assert_eq!(shrunk_capacity, 2 * SMALL);
-        assert_eq!(retained, first_large);
-        assert_eq!(refilled, first_small);
-    }
-}
+mod rcvbuf_tests;
