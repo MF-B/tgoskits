@@ -505,7 +505,7 @@ pub fn sys_getsockopt(
 
     if let Ok(socket) = NetlinkSocket::from_fd(fd) {
         use linux_raw_sys::net::{
-            AF_NETLINK, SO_DOMAIN, SO_PROTOCOL, SO_RCVBUF, SO_REUSEADDR, SO_TYPE, SOL_SOCKET,
+            AF_NETLINK, SO_DOMAIN, SO_PROTOCOL, SO_REUSEADDR, SO_TYPE, SOL_SOCKET,
         };
 
         let value = match (level, optname) {
@@ -513,9 +513,6 @@ pub fn sys_getsockopt(
             (SOL_SOCKET, SO_TYPE) => Some(socket.socket_type() as i32),
             (SOL_SOCKET, SO_DOMAIN) => Some(AF_NETLINK as i32),
             (SOL_SOCKET, SO_PROTOCOL) => Some(socket.protocol() as i32),
-            (SOL_SOCKET, SO_RCVBUF) => {
-                Some(i32::try_from(socket.get_receive_buffer_size()).unwrap_or(i32::MAX)
-            },
             _ => None,
         };
         if let Some(value) = value {
@@ -712,7 +709,7 @@ pub fn sys_setsockopt(
             }
             (SOL_SOCKET, SO_RCVBUF | SO_RCVBUFFORCE) => {
                 let value = read_int_sockopt(current, optval, optlen)?;
-                socket.set_receive_buffer_size(value.max(0) as usize, optname == SO_RCVBUFFORCE);
+                socket.set_receive_buffer_size(value.max(0) as usize);
                 return Ok(0);
             }
             (SOL_SOCKET, SO_SNDBUF | SO_SNDBUFFORCE) => {
