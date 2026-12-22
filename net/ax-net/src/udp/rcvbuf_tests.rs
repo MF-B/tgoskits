@@ -141,7 +141,7 @@ fn limits_apply_before_bind_and_stay_local() {
     assert_eq!(set_capacity(&a, SMALL), 2 * SMALL);
     assert_eq!(set_capacity(&b, LARGE), 2 * LARGE);
     assert_eq!(set_capacity(&a, 0), 2304);
-    assert_eq!(set_capacity(&a, usize::MAX), 2 * SO_RCVBUF_REQUEST_MAX);
+    assert_eq!(set_capacity(&a, usize::MAX), 416 * 1024);
     assert_eq!(capacity(&b), 2 * LARGE);
     b.with_smol_socket(|s| s.bind(49205).unwrap());
     assert_eq!(capacity(&b), 2 * LARGE);
