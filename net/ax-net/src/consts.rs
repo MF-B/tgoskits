@@ -19,6 +19,12 @@ pub const TCP_RX_BUF_LEN: usize = 256 * 1024;
 pub const TCP_TX_BUF_LEN: usize = 256 * 1024;
 pub const UDP_RX_BUF_LEN: usize = 64 * 1024;
 pub const UDP_TX_BUF_LEN: usize = 64 * 1024;
+/// Bound the number of datagrams independently of payload, including empty ones.
+pub const UDP_RX_BYTES_PER_PACKET_SLOT: usize = 256;
+/// Local UDP request ceiling before Linux-style doubling (416 KiB effective).
+pub const SO_RCVBUF_REQUEST_MAX: usize = 212_992;
+/// Minimum effective UDP receive buffer in bytes.
+pub const SO_RCVBUF_MIN: usize = 2_304;
 pub const RAW_RX_BUF_LEN: usize = 64 * 1024;
 pub const RAW_TX_BUF_LEN: usize = 64 * 1024;
 pub const LISTEN_QUEUE_SIZE: usize = 512;
