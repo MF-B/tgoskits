@@ -234,6 +234,8 @@ fn admission_resumes_before_the_queue_is_empty() {
         link.send(seq, &[PORT]);
     }
     set_capacity(&socket, SMALL);
+    // There is still physical space. Only the new limit can reject this probe.
+    link.send(99, &[PORT]);
     for seq in 0..36 {
         assert_eq!(link.receive(&socket), Some(seq));
     }
