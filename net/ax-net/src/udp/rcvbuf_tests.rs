@@ -194,6 +194,20 @@ fn rcvbuf_shrink_keeps_queued() {
 }
 
 #[test]
+fn first_shrink_preserves_the_default_queue() {
+    let mut link = InMemoryUdp::new();
+    let socket = link.receiver(49206);
+    link.send_batch(&[49206]);
+    assert_eq!(capacity(&socket), UDP_RX_BUF_LEN);
+    assert_eq!(set_capacity(&socket, SMALL), 2 * SMALL);
+    assert!(socket.poll().contains(IoEvents::IN));
+    assert_eq!(link.drain(&socket), (0..65).collect::<Vec<_>>());
+    assert!(!socket.poll().contains(IoEvents::IN));
+    link.send_batch(&[49206]);
+    assert_eq!(link.drain(&socket), (0..16).collect::<Vec<_>>());
+}
+
+#[test]
 fn growth_preserves_a_wrapped_queue() {
     const PORT: u16 = 49203;
     let mut link = InMemoryUdp::new();
