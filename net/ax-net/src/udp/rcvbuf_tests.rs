@@ -225,6 +225,27 @@ fn first_shrink_preserves_the_default_queue() {
 }
 
 #[test]
+fn admission_resumes_before_the_queue_is_empty() {
+    const PORT: u16 = 49207;
+    let mut link = InMemoryUdp::new();
+    let socket = link.receiver(PORT);
+    set_capacity(&socket, LARGE);
+    for seq in 0..40 {
+        link.send(seq, &[PORT]);
+    }
+    set_capacity(&socket, SMALL);
+    for seq in 0..36 {
+        assert_eq!(link.receive(&socket), Some(seq));
+    }
+    for seq in 100..120 {
+        link.send(seq, &[PORT]);
+    }
+    // Four old packets and exactly twelve new ones fit the small budget.
+    let expected = (36..40).chain(100..112).collect::<Vec<_>>();
+    assert_eq!(link.drain(&socket), expected);
+}
+
+#[test]
 fn growth_preserves_a_wrapped_queue() {
     const PORT: u16 = 49203;
     let mut link = InMemoryUdp::new();
