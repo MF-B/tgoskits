@@ -1,0 +1,103 @@
+ROCK 4D / RK3576 / ChenlongOS, 2026-12-15, live15.bin, local pre-merge RAM trial
+local all15 commit bf69c9c04d816bcbca5acb6dece8cde38bb12788
+local all15 tree 19a5302ef23d701827d9319345922b98763c6025
+original branch base 62ecd851684228c990bfbb2d05ba9d8dbf5b7cb7
+rk3576/integration content synchronized by diff to 4cfe86690c8cbe62bbd56c91a71d40c9e35adf18 before candidate overlays
+integration diff SHA256 a20bf5b53de6c3c49c2820d08be4050916acb3cea40f495299650eb14ce7604d
+local #29 source 853804bd42aac8fb06d7d4a6c9a0166c42707092
+local #30 source b69a64f208de8a62e0d81e222fb29849f4726558
+candidate #9 head e4e525828518d90472ca33b3ce67440019e4558c
+candidate #11 head feda77b753caf9243124a15d88d59f800feca815
+candidate #41 head 6b26e834b8feabc5385508d9411bf73b8c884757
+candidate #43 head ab7240a71750a873004a79fa16ea8ac387ce5684
+candidate #45 head 6f018f89fd127a6c1bc00993f35729171b6f7001
+build CARGO_PROFILE_RELEASE_OPT_LEVEL=1 CARGO_PROFILE_RELEASE_LTO=off cargo xtask starry build --preset rock-4d
+default kernel sha256 70392d793f4fe4bc177c76ce16e578b5d71dd1eab12d1b6e1e9450748f460d04
+trial kernel sha256 57bdd742d3b765fd5dc15830af86844209ef6fab1c5400dbab1e6314857340cd
+boot log sha256 2cc4bad76ce27a340bb02c36ed845607b05c2d8996f27778ee611937361a41ba
+=> ext4load mmc 1:3 0x60200000 /root/r4check/r15/live15.bin
+12619776 bytes read in 1039 ms (11.6 MiB/s)
+crc32 for 60200000 ... 60e08fff ==> 5d031b11
+VM Load @PA:0x60200000
+arch = aarch64
+smp = 8
+fin2 sha256 2c953b3ed94738aa0bd17185fc4b9095193188cdc617a526975dc9f9dc719ea6
+fin2.linux.log sha256 7d5cd1b3830a504ca40826b72d4a6ff539cb02dac6c84d91ee8a92309637458c
+fin2.prior.raw sha256 1233b0d7a7a24c6ae171bf2fa40307e349593c048109616c1876949bcf69e74e
+logs15/afterfin2.raw sha256 30932aa0fd3b960380dd522d396c6b5d9a1eb7eacc0b80e31d2dad934046bbd4
+daemon-check.sh sha256 39088b6f585cef7116c3b6ef003e89e61f0c412f6c4d34a753feb8a1c80faf85
+logs15/afterdaemon2.raw sha256 4e6ba853cba3c050111a64bccc1414e1e58e07e3bbf6c741c32818256007068b
+live15-daemon.txt sha256 f6a83708a6cff536e86b1d7e92c5a644c11b4350f36265f3a1d7d80ddccd094a
+fin2 first/last kernel log timestamps (s) 83.912648 84.032757
+daemon2 first/last kernel log timestamps (s) 84.071227 267.711983
+
+[linux fin2]
+PASS: create TCP listener
+PASS: bind TCP listener to loopback
+PASS: obtain the ephemeral listener port
+PASS: listen for the half-close client
+PASS: create TCP client
+PASS: connect TCP client
+PASS: accept TCP client
+PASS: four unread bytes before local FIN
+PASS: both peers exchanged FIN
+PASS: FIN leaves POLLIN without POLLERR
+PASS: SO_ERROR is zero after graceful FIN
+FIN revents=0x2011 SO_ERROR=0
+PASS: four bytes remain readable before EOF
+PASS: SHUT_WR dispatches both response fragments before abortive close
+PASS: probe reaches the accept queue before listener close
+PASS: closing a listener resets its unaccepted probe
+PASS: shutdown the client write side
+PASS: send a reply after the client half-close
+PASS: poll wakes for the reply after shutdown(SHUT_WR)
+PASS: receive the reply after shutdown(SHUT_WR)
+TEST PASSED
+
+[before fin2]
+PASS: create TCP listener
+PASS: bind TCP listener to loopback
+PASS: obtain the ephemeral listener port
+PASS: listen for the half-close client
+PASS: create TCP client
+PASS: connect TCP client
+PASS: accept TCP client
+PASS: four unread bytes before local FIN
+PASS: both peers exchanged FIN
+FAIL: FIN leaves POLLIN without POLLERR (errno=0: Success)
+FAIL: SO_ERROR is zero after graceful FIN (errno=0: Success)
+FIN revents=0x2019 SO_ERROR=104
+PASS: four bytes remain readable before EOF
+PASS: SHUT_WR dispatches both response fragments before abortive close
+PASS: probe reaches the accept queue before listener close
+PASS: closing a listener resets its unaccepted probe
+PASS: shutdown the client write side
+PASS: send a reply after the client half-close
+PASS: poll wakes for the reply after shutdown(SHUT_WR)
+PASS: receive the reply after shutdown(SHUT_WR)
+TEST FAILED: 2 checks
+CMD_DONE1
+
+[trial fin2]
+PASS: create TCP listener
+PASS: bind TCP listener to loopback
+PASS: obtain the ephemeral listener port
+PASS: listen for the half-close client
+PASS: create TCP client
+PASS: connect TCP client
+PASS: accept TCP client
+PASS: four unread bytes before local FIN
+PASS: both peers exchanged FIN
+PASS: FIN leaves POLLIN without POLLERR
+PASS: SO_ERROR is zero after graceful FIN
+FIN revents=0x1 SO_ERROR=0
+PASS: four bytes remain readable before EOF
+PASS: SHUT_WR dispatches both response fragments before abortive close
+PASS: probe reaches the accept queue before listener close
+PASS: closing a listener resets its unaccepted probe
+PASS: shutdown the client write side
+PASS: send a reply after the client half-close
+PASS: poll wakes for the reply after shutdown(SHUT_WR)
+PASS: receive the reply after shutdown(SHUT_WR)
+TEST PASSED
+CMD_DONE0

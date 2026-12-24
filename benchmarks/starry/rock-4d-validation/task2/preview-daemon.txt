@@ -1,0 +1,47 @@
+Python 3.10.4
+/root/r4check/humble/opt/ros/humble/bin/ros2
+The daemon is not running
+READY /rock4d_check
+node pid=33
+round 1
+ros2 daemon start
+The daemon has been started
+The daemon is running
+ros2 node list
+/rock4d_check
+ros2 daemon stop
+The daemon has been stopped
+stop_rc=0
+The daemon is not running
+round 2
+ros2 daemon start
+The daemon has been started
+The daemon is running
+ros2 node list
+/rock4d_check
+ros2 daemon stop
+The daemon has been stopped
+stop_rc=0
+The daemon is not running
+round 3
+ros2 daemon start
+The daemon has been started
+The daemon is running
+ros2 node list
+/rock4d_check
+ros2 daemon stop
+The daemon has been stopped
+stop_rc=0
+The daemon is not running
+round 4
+ros2 daemon start
+The daemon has been started
+The daemon is running
+ros2 node list
+/rock4d_check
+ros2 daemon stop
+The daemon has been stopped
+stop_rc=0
+The daemon is not running
+R4_DAEMON_FOUR_ROUNDS_PASSED
+CMD_DONE0

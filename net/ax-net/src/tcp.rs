@@ -787,6 +787,13 @@ impl SocketOps for TcpSocket {
             }
         }
 
+        // SHUT_WR can be followed immediately by an abortive close. Give
+        // queued response bytes an egress pass before releasing the caller.
+        // The protocol executor needs both the state and socket locks free.
+        if how.has_write() && self.with_smol_socket(|socket| socket.send_queue() != 0) {
+            crate::flush_egress();
+        }
+
         // listener
         if let Ok(guard) = self.state.lock(State::Listening) {
             guard.transit(State::Closed, || {

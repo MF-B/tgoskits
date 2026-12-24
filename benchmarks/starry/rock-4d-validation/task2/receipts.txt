@@ -1,0 +1,47 @@
+before-probes
+FAIL: SO_LINGER normalizes l_onoff and preserves seconds (errno=92: Protocol not available)
+
+final-probes
+PASS: create TCP listener
+PASS: bind TCP listener to loopback
+PASS: obtain the ephemeral listener port
+PASS: SO_LINGER normalizes l_onoff and preserves seconds
+PASS: short linger option fails without changing the socket
+PASS: disabling linger preserves the previous timeout
+PASS: accepted socket inherits zero linger
+PASS: zero linger resets the peer on final close
+PASS: probe reaches the accept queue before listener close
+PASS: closing a listener resets its unaccepted probe
+
+final-daemon
+The daemon is not running
+READY /rock4d_check
+The daemon has been started
+The daemon is running
+/rock4d_check
+The daemon has been stopped
+The daemon is not running
+The daemon has been started
+The daemon is running
+/rock4d_check
+The daemon has been stopped
+The daemon is not running
+R4_DAEMON_TWO_ROUNDS_PASSED
+READY /rock4d_check
+
+final-repeat
+success-12
+The daemon is not running
+READY /rock4d_check
+The daemon has been started
+The daemon is running
+/rock4d_check
+The daemon has been stopped
+The daemon is not running
+The daemon has been started
+The daemon is running
+/rock4d_check
+The daemon has been stopped
+The daemon is not running
+R4_DAEMON_TWO_ROUNDS_PASSED
+READY /rock4d_check

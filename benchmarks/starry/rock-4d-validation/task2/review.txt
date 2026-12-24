@@ -1,0 +1,75 @@
+ROCK 4D / ChenlongOS, RAM trial, 2026-12-15
+default kernel sha256 70392d793f4fe4bc177c76ce16e578b5d71dd1eab12d1b6e1e9450748f460d04
+trial kernel sha256 8b855f6c9a1fea748949fe3f90bc8df0a5886d495bd9ba4b79964a298928170a
+fin2 sha256 2c953b3ed94738aa0bd17185fc4b9095193188cdc617a526975dc9f9dc719ea6
+
+[linux fin2]
+PASS: create TCP listener
+PASS: bind TCP listener to loopback
+PASS: obtain the ephemeral listener port
+PASS: listen for the half-close client
+PASS: create TCP client
+PASS: connect TCP client
+PASS: accept TCP client
+PASS: four unread bytes before local FIN
+PASS: both peers exchanged FIN
+PASS: FIN leaves POLLIN without POLLERR
+PASS: SO_ERROR is zero after graceful FIN
+FIN revents=0x2011 SO_ERROR=0
+PASS: four bytes remain readable before EOF
+PASS: SHUT_WR dispatches both response fragments before abortive close
+PASS: probe reaches the accept queue before listener close
+PASS: closing a listener resets its unaccepted probe
+PASS: shutdown the client write side
+PASS: send a reply after the client half-close
+PASS: poll wakes for the reply after shutdown(SHUT_WR)
+PASS: receive the reply after shutdown(SHUT_WR)
+TEST PASSED
+
+[before fin2]
+PASS: create TCP listener
+PASS: bind TCP listener to loopback
+PASS: obtain the ephemeral listener port
+PASS: listen for the half-close client
+PASS: create TCP client
+PASS: connect TCP client
+PASS: accept TCP client
+PASS: four unread bytes before local FIN
+PASS: both peers exchanged FIN
+FAIL: FIN leaves POLLIN without POLLERR (errno=0: Success)
+FAIL: SO_ERROR is zero after graceful FIN (errno=0: Success)
+FIN revents=0x2019 SO_ERROR=104
+PASS: four bytes remain readable before EOF
+PASS: SHUT_WR dispatches both response fragments before abortive close
+PASS: probe reaches the accept queue before listener close
+PASS: closing a listener resets its unaccepted probe
+PASS: shutdown the client write side
+PASS: send a reply after the client half-close
+PASS: poll wakes for the reply after shutdown(SHUT_WR)
+PASS: receive the reply after shutdown(SHUT_WR)
+TEST FAILED: 2 checks
+CMD_DONE1
+
+[trial fin2]
+PASS: create TCP listener
+PASS: bind TCP listener to loopback
+PASS: obtain the ephemeral listener port
+PASS: listen for the half-close client
+PASS: create TCP client
+PASS: connect TCP client
+PASS: accept TCP client
+PASS: four unread bytes before local FIN
+PASS: both peers exchanged FIN
+PASS: FIN leaves POLLIN without POLLERR
+PASS: SO_ERROR is zero after graceful FIN
+FIN revents=0x1 SO_ERROR=0
+PASS: four bytes remain readable before EOF
+PASS: SHUT_WR dispatches both response fragments before abortive close
+PASS: probe reaches the accept queue before listener close
+PASS: closing a listener resets its unaccepted probe
+PASS: shutdown the client write side
+PASS: send a reply after the client half-close
+PASS: poll wakes for the reply after shutdown(SHUT_WR)
+PASS: receive the reply after shutdown(SHUT_WR)
+TEST PASSED
+CMD_DONE0
