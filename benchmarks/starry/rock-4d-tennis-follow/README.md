@@ -85,7 +85,17 @@ bash build.sh
 
 [离线测试](aim/check.py) 覆盖连续控制、过近锁定、单帧漏检和持续丢失、过期与异常数据。[第 5 段回放](aim/approach.py) 使用实车 242 至 270 帧，按相同检测时刻运行新算法，检查是否提前修正、保持双轮前进并在同一帧近停。将旧算法替回时，首次左修仍在第 260 帧，测试会报 `late correction`。重放原画面只能验证输出变化。
 
-### 3.2 板端部署
+### 3.2 离线验收入口
+
+在没有摄像头、ROS 2 或电机接口的情况下，`offline_acceptance.py` 统一运行现有的控制器规则、实车检测回放和转向边界检查。它只调用目录内已有的三个检查脚本，不复制控制逻辑。任一步骤退出非零时，入口会停止并返回相同的失败状态。通过时输出 `TASK5_OFFLINE_PASSED steps=3 usb=0 wheels=0`，这个标记只表示离线回放通过，不代表车轮已经运动。
+
+```sh
+python3 -B benchmarks/starry/rock-4d-tennis-follow/offline_acceptance.py
+```
+
+本入口覆盖控制器启动和停车、目标丢失、相机断流、过近停车、中心线回归、实车回放和边缘转向曲线。实车运行仍需单独保存相机、速度、底盘回执和视频证据。
+
+### 3.3 板端部署
 
 `aim.tar` 包含可执行文件、脚本、校验表和回放样本。将其传到板上独立路径 `/tmp/aim.tar`，先比对构建时的 SHA-256。原卡依赖 `/root/r4check/humble/ros-env.sh`、`/tmp/r4t5/msgs` 下的 Humble 消息包、`/opt/ros2-loopback/lib`、`/opt/rk3576-npu-demo` 下的 librknnrt.so 与 `tennis-rk3576-heads-fp16.rknn`。同板已有 `task5-static-v4.tar` 时，可从里面展开 `messages.tgz`。确认控制器已退出，先保存旧包和日志。各轮运行名必须唯一。
 
