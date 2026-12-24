@@ -17,6 +17,8 @@ EXPECTED = {
     "manual": ("base", "manual1", "manual2", "manual2_ref"),
 }
 
+AARCH64_CC = os.environ.get("AARCH64_CC", "aarch64-linux-gnu-gcc")
+
 
 def events(phase=None, *, modern=False):
     """One invocation, including a fresh base on each independent phase."""
@@ -248,7 +250,7 @@ int main(void) {
 """
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "check"
-            subprocess.run(["aarch64-linux-gnu-gcc", "-static", "-Wall", "-Wextra", "-Werror",
+            subprocess.run([AARCH64_CC, "-static", "-Wall", "-Wextra", "-Werror",
                             "-I", verify.ROOT, "-I", jpeg / "include", "-x", "c", "-", "-x", "none",
                             jpeg / "Linux/aarch64/libturbojpeg.a", "-lm", "-o", exe],
                            input=src.encode(), check=True)
