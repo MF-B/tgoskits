@@ -168,6 +168,7 @@ std::thread_local! {
 static SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
 static PROTOCOL_EXECUTOR: Mutex<Option<ax_task::thread::ThreadHandle>> = Mutex::new(None);
 static PROTOCOL_AFFINITY_STATUS: AtomicU8 = AtomicU8::new(0);
+static PROTOCOL_PROMOTED: AtomicBool = AtomicBool::new(false);
 type DeferredPollEntry = (Arc<PollSet>, IoEvents);
 static DEFERRED_POLL_WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 static DEFERRED_POLL_WAKES: LazyLock<Mutex<Vec<DeferredPollEntry>>> =
@@ -423,6 +424,9 @@ pub fn init_network(
 
     let routes: SharedRouteTable = Arc::new(ax_sync::RawSpinRwLock::new(RouteTable::new()));
     let mut router = Router::new(routes.clone());
+    // Let the single smoltcp interface carry jumbo loopback datagrams. The
+    // router fragments IPv4 unicast before physical egress (STANDARD_MTU).
+    router.set_mtu(consts::ROUTER_MTU);
     let mut interfaces = Vec::new();
     let mut dns = Vec::new();
 
@@ -643,7 +647,7 @@ fn register_loopback(router: &mut Router, interfaces: &mut Vec<NetInterface>) ->
         mac: None,
         ipv4: Some(lo_ip),
         gateway: None,
-        mtu: consts::STANDARD_MTU,
+        mtu: consts::ROUTER_MTU,
         metric: 0,
         flags: InterfaceFlags::UP | InterfaceFlags::RUNNING | InterfaceFlags::LOOPBACK,
     });
@@ -1053,6 +1057,35 @@ fn start_protocol_executor(owner_cpu: usize) {
     );
 }
 
+/// After SMP is online, move the protocol owner off the boot CPU.
+///
+/// The queue runtime is built during early init when `active_cpu_set()` only
+/// contains CPU 0.  On big.LITTLE boards CPU 0 is usually a little core, so a
+/// permanently CPU-0-pinned protocol executor caps loopback throughput.  This
+/// runs in the executor thread, between poll cycles, and only moves itself.
+fn maybe_promote_protocol_executor() {
+    if PROTOCOL_PROMOTED.load(Ordering::Acquire) {
+        return;
+    }
+    let Ok(active) = ax_task::sched::active_cpu_set() else {
+        return;
+    };
+    let Some(cpu) = active.iter().map(|cpu| cpu.as_usize()).max() else {
+        return;
+    };
+    if cpu == 0 {
+        return;
+    }
+    let mut affinity = ax_task::sched::CpuSet::empty(ax_hal::cpu_num());
+    if !affinity.insert(ax_task::sched::CpuId::new(cpu as u32)) {
+        return;
+    }
+    if ax_task::thread::current::set_current_thread_affinity(affinity).is_ok() {
+        PROTOCOL_PROMOTED.store(true, Ordering::Release);
+        log::info!("network protocol executor moved from the boot CPU to CPU {cpu}");
+    }
+}
+
 fn protocol_executor_main() {
     let mut budget = ProtocolPollBudget::new(ax_hal::time::monotonic_time_nanos());
     loop {
@@ -1061,6 +1094,7 @@ fn protocol_executor_main() {
         } else {
             PROTOCOL_POLL.wait();
         }
+        maybe_promote_protocol_executor();
         drain_deferred_poll_wakes();
         let completed = PROTOCOL_POLL.requested_generation();
         poll_protocol_until_idle(&mut budget);

@@ -6,9 +6,11 @@ import os
 from pathlib import Path
 import random
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 from telemetry import snapshot
@@ -18,6 +20,37 @@ from verify import audit, check, events
 HERE = Path(__file__).resolve().parent
 NS = 1_000_000_000
 now = time.monotonic_ns
+SHM_DIR = Path('/dev/shm')
+SHM_FILE_PREFIX = 'fastrtps_'
+
+
+def shm_port_names(directory=SHM_DIR):
+    """Names of Fast DDS shared-memory files in `directory`."""
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return set()
+    return {name for name in names
+            if name.startswith(SHM_FILE_PREFIX) or name.startswith('sem.' + SHM_FILE_PREFIX)}
+
+
+def cleanup_fastrtps_ports(before, directory=SHM_DIR):
+    """Remove Fast DDS shared-memory files created during this round.
+
+    Fast DDS can leave `fastrtps_port<N>` and `fastrtps_<guid>` segments behind
+    when StarryOS skips participant teardown (20-participant fast exit). Only
+    files that were absent from `before` are removed; pre-existing files are kept.
+    """
+    removed = []
+    for name in sorted(shm_port_names(directory) - set(before)):
+        try:
+            (Path(directory) / name).unlink()
+            removed.append(name)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
+    return removed
 
 
 def options(argv):
@@ -26,12 +59,15 @@ def options(argv):
     parser.add_argument('--mode', choices=['ipc', 'concurrent', 'restart', 'recovery', 'soak'], required=True)
     parser.add_argument('--transport', choices=['udp', 'shm'], default='udp', help='only this Fast DDS transport')
     parser.add_argument('--qos', choices=['best_effort', 'reliable'], default='reliable', help='volatile, keep last')
-    parser.add_argument('--depth', type=int, default=8, help='history depth per endpoint')
+    parser.add_argument('--depth', type=int,
+                        help='history depth per endpoint (default 8; mixed defaults to 32)')
     parser.add_argument('--duration', type=float, help='seconds per window (ipc/concurrent 5, restart/recovery 2, soak 60)')
     parser.add_argument('--cycles', type=int, help='restart rounds or recovery injections, default 1')
     parser.add_argument('--executor', choices=['single', 'multi'], default='single', help='one or two spinner threads')
     parser.add_argument('--domain', type=int, default=82, help='isolated ROS domain ID, 0..100')
     parser.add_argument('--output', type=Path, help='new result directory, must not exist')
+    parser.add_argument('--spool-dir', type=Path,
+                        help='run in a temporary directory here (e.g. /tmp) and copy results to --output afterwards')
     parser.add_argument('--max-loss-pct', type=float, help='reject loss above this percentage, default 0 except recovery')
     parser.add_argument('--ready-timeout', type=float, default=45, help='discovery deadline in seconds')
     parser.add_argument('--stagger-ms', type=int, default=150, help='delay between worker launches, use 0 for simultaneous startup')
@@ -70,6 +106,8 @@ def options(argv):
                              max_loss_pct=0).items():
         if cfg[key] is None:
             cfg[key] = default
+    if cfg['depth'] is None:
+        cfg['depth'] = 32 if (not is_ipc and cfg['workload'] == 'mixed') else 8
     for key, low, high in [('depth', 1, 64), ('subscribers', 1, 3), ('processes', 1, 20),
                            ('cycles', 1, 10000), ('rate', 1, 1000), ('duration', 1, 86400),
                            ('domain', 0, 100), ('max_loss_pct', 0, 100), ('interval', .25, 300),
@@ -97,8 +135,11 @@ class Worker:
         self.pending = b''
         with self.path.open('xb') as log:
             self.reader = self.path.open('rb', buffering=0)
+            cpus = os.environ.get('ROBOT_BENCH_WORKER_CPUS')
+            preexec = (lambda: os.sched_setaffinity(0, {int(x) for x in cpus.split(',')})) if cpus else None
             self.proc = subprocess.Popen(command, env=env, stdin=subprocess.PIPE,
-                                         stdout=log, stderr=subprocess.STDOUT)
+                                         stdout=log, stderr=subprocess.STDOUT,
+                                         preexec_fn=preexec)
         self.record = dict(slot=slot, generation=generation, pid=self.proc.pid)
 
     def update(self):
@@ -150,6 +191,7 @@ class Round:
         self.windows = []
         self.next_sample = 0
         self.next_report = 0
+        self.cleanup_record = {}
 
     def spawn(self, slot, generation):
         args = [str(HERE / 'robot-worker'), self.namespace, str(generation), self.cfg['qos'],
@@ -262,6 +304,7 @@ class Round:
             c.proc.stdin.close()
 
     def run(self, number):
+        self.shm_before = shm_port_names()
         with (self.directory / 'resources.jsonl').open('x') as self.samples:
             self.sample('before')
             try:
@@ -282,20 +325,34 @@ class Round:
                 for c in self.active.values():
                     c.reap(limit)
                 self.active.clear()
+                removed = cleanup_fastrtps_ports(self.shm_before)
+                if removed:
+                    self.cleanup_record['shm_removed'] = removed
+                    print('CLEANED_SHM ' + ' '.join(removed), flush=True)
                 self.sample('after')
                 leaked = [r['pid'] for r in self.records if Path(f"/proc/{r['pid']}").is_dir()]
                 check(not leaked, f'worker pid still present after wait: {leaked}')
             finally:
                 self.cleanup()
-                save(self.directory / 'processes.json', dict(workers=self.records, windows=self.windows))
+                save(self.directory / 'processes.json', dict(workers=self.records, windows=self.windows,
+                                                              cleanup=self.cleanup_record))
 
 
 def main(argv):
     cfg, output = options(argv)
+    spool_dir = cfg.pop('spool_dir', None)
     run_id = 'rb_' + secrets.token_hex(6)
-    root = (output or Path.cwd() / run_id).resolve()
-    root.mkdir(parents=True, exist_ok=False)
-    print('RESULTS', root, flush=True)
+    final_root = (output or Path.cwd() / run_id).resolve()
+    if spool_dir:
+        if not spool_dir.is_dir():
+            raise ValueError(f'spool directory does not exist: {spool_dir}')
+        if final_root.exists():
+            raise FileExistsError(f'{final_root} already exists')
+        root = Path(tempfile.mkdtemp(prefix='rb_', dir=spool_dir)).resolve()
+    else:
+        root = final_root
+        root.mkdir(parents=True, exist_ok=False)
+    print('RESULTS', final_root, flush=True)
     worker = HERE / 'robot-worker'
     check(os.access(worker, os.X_OK), 'install robot-worker next to robot-bench')
     nodes, groups = topology(cfg)
@@ -326,7 +383,14 @@ def main(argv):
     for i, row in enumerate(result['rounds'], 1):
         for violation in row['violations']:
             print(f'round {i}: {violation}', file=sys.stderr)
-    print(f"{result['status']} rounds={count} results={root}", flush=True)
+    if spool_dir:
+        # Measured logs live on tmpfs so SD-card writeback cannot pause the
+        # workers mid-window. Persist the complete result directory only after
+        # all workers have exited and the audit has finished.
+        final_root.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(root, final_root)
+        shutil.rmtree(root)
+    print(f"{result['status']} rounds={count} results={final_root}", flush=True)
     return 0 if result['status'] == 'PASS' else 1
 
 

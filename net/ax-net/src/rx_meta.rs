@@ -31,6 +31,14 @@ pub(crate) fn packet_meta_for_rx_packet(packet: &[u8]) -> PacketMeta {
     meta
 }
 
+/// Builds packet metadata for a directly delivered datagram whose sender
+/// traffic class was already resolved from the egress socket policy.
+pub(crate) fn packet_meta_for_traffic_class(traffic_class: ReceivedTrafficClass) -> PacketMeta {
+    let mut meta = PacketMeta::default();
+    meta.id = encode_traffic_class(traffic_class);
+    meta
+}
+
 /// Decodes receive-side traffic-class metadata from smoltcp packet metadata.
 pub(crate) fn received_traffic_class(meta: PacketMeta) -> Option<ReceivedTrafficClass> {
     if meta.id & RX_QOS_META_MARK_MASK != RX_QOS_META_MARK {

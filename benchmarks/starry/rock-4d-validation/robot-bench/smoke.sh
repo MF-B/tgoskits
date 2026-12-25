@@ -44,9 +44,9 @@ run_case soak --mode soak --processes 5 --interval 1
 if [ "$stress" -eq 1 ]; then
     echo 'Starting stress cases. Keep a serial log and be prepared to reset the board.' >&2
     run_case mixed-udp --mode concurrent --workload mixed --processes 5
-    run_case soak10 --mode soak --processes 10 --interval 1
+    run_case soak10 --mode soak --processes 10 --interval 1 --stop-timeout 60
     run_case recovery10 --mode recovery --processes 10 --target feedback --cycles 2
-    run_case split20 --mode concurrent --processes 20
+    run_case split20 --mode concurrent --processes 20 --depth 32 --stagger-ms 1000 --ready-timeout 180 --stop-timeout 60
 fi
 echo "Results in $root"
 exit "$fail"

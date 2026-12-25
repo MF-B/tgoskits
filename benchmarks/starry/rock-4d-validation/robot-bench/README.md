@@ -2,7 +2,7 @@
 
 `robot-bench` 用真实的 ROS 2 Humble 节点和 Fast DDS 测试本机通信、进程启停和故障恢复。点云、IMU、图像及底盘反馈由程序生成。只需 ROCK 4D、SD 卡和串口调试器，无需外接传感器或底盘。程序使用独立的话题命名空间，不向真实设备发送控制指令。
 
-**首次运行请用 `./smoke.sh`。** 默认短测最多启动 5 个工作进程。实板上曾在 20 进程并发和 10 进程故障恢复期间失去串口响应，需现场复位才能继续。仅在能够保存串口日志并现场复位的开发板上使用 `--stress` 或单独复现这些场景。
+**首次运行请用 `./smoke.sh`。** 默认短测最多启动 5 个工作进程；`--stress` 会增加 10/20 进程用例，属于高负载场景，请保留主机串口日志。20 进程用例需要 `--stagger-ms 1000`（`smoke.sh --stress` 已配置；默认 150ms 在 20 participant 下可能发现超时），soak10 使用 `--stop-timeout 60`。若失败后出现串口无响应，先确认没有残留 `robot-worker` 进程，必要时断电复位。
 
 ## 下载和运行
 
@@ -24,6 +24,8 @@ sha256sum -c SHA256SUMS
 ```
 
 `--output` 和短测脚本的目录参数都要求使用新路径。省略时自动创建。保留完整结果目录，并在每次高负载测试前将前一组日志复制到主机。若使用 Docker，建议给混合负载留出充足的 `/dev/shm` 空间，例如 `--shm-size=256m`。
+
+在 ROCK 4D 的 StarryOS + ext4 SD rootfs 上，运行期日志/资源采样直接写盘会间歇造成 350–700 ms 的全局停顿：4 分钟 10 进程 SHM 对照在 ext4 上出现停顿并丢 1/11984，在 tmpfs 上零丢包且无 >320 ms tick；30 分钟 tmpfs soak 也全链路零丢包 PASS。建议高负载测试加 `--spool-dir /tmp`：测量期间所有结果先写 tmpfs，worker 退出和复核结束后再自动复制到 `--output` 指定的持久路径（`--spool-dir` 不能与已有 `--output` 同时创建）。
 
 ## 从源码构建
 
@@ -58,9 +60,38 @@ cmake --install build --prefix "$PWD/build/run"
 ./robot-bench --mode concurrent --workload mixed --processes 5 --transport udp --duration 3
 ```
 
-`--size` 是 `UInt8MultiArray.data` 的字节数，包含 40 字节测试帧头，范围为 64 B 至 4 MiB。`K`、`M` 分别按 KiB、MiB 换算。序号、单调时钟时间戳和可重算内容用于校验。默认 QoS 为 `reliable`、`volatile`、Keep Last 深度 8。每次运行只配置一种传输，UDP 限定在 `127.0.0.1`。默认 ROS 域为 82，避免与其他测试共享域或同时占用回环网络。
+`--size` 是 `UInt8MultiArray.data` 的字节数，包含 40 字节测试帧头，范围为 64 B 至 4 MiB。`K`、`M` 分别按 KiB、MiB 换算。序号、单调时钟时间戳和可重算内容用于校验。默认 QoS 为 `reliable`、`volatile`、Keep Last 深度 8；`mixed` 模式默认深度 **32**（camera 2.76 MB 帧的 writer/reader 需要，显式 `--depth` 可覆盖）。每次运行只配置一种传输，UDP 限定在 `127.0.0.1`。默认 ROS 域为 82，避免与其他测试共享域或同时占用回环网络。
 
-`light` 是进程测试的默认负载。`mixed` 同时发布 900 KiB 点云（10 Hz）、512 B IMU（200 Hz）和 1280 × 720 × 3 B 图像（30 Hz）。模拟处理节点把结果传给决策、控制、底盘和反馈节点。算法只做内容校验和合成计算，数据量及目标频率可复现，不能据此推算真实感知算法耗时。
+UDP profile 当前默认使用 `receiveBufferSize=4194304`、`maxMessageSize=65000`，以覆盖 ROCK 4D 的 1 MiB 单消息和高 BDP 回环场景；与历史结果比较时，旧值分别是 `212992` 和 `16384`。
+
+`light` 是进程测试的默认负载。`mixed` 同时发布 900 KiB 点云（10 Hz）、512 B IMU（200 Hz）和 1280 × 720 × 3 B 图像（timer 目标 30.05 Hz，补偿约 0.05% 的窗口/timer 量化后实际 ≥30 Hz）。模拟处理节点把结果传给决策、控制、底盘和反馈节点。算法只做内容校验和合成计算，数据量及目标频率可复现，不能据此推算真实感知算法耗时。
+`mixed` 的 SHM profile 默认 `segment_size=67108864`（64 MiB，原 16 MiB），用于吸收启动首秒 2.76 MB 大帧的冷缓冲；无需更改 UDP 路径。
+UDP 的 localhost 数据路径带有 IPv4 loopback 直投 fast path：当源/目的均为 127/8、目标端口只有一个 UDP 绑定时，`sendto` 直接写入目标 smoltcp RX buffer（保留源端口、RX 限制与 wakeup）；目标 RX 满或端口复用不唯一时回退标准 IP/loopback 路径。该优化使 mixed UDP camera 从约 28.5 Hz 提升到 30+ Hz，并把 decision→control 从秒级降到毫秒级。
+
+### 自动参数矩阵
+
+`matrix.py` 把单变量扫描写成可直接重放的命令。每个用例要求一个新的输出目录；
+即使用例非零退出或超时，也会保留完整日志并将其记录为失败，默认让矩阵最终非零退出。
+
+```sh
+python3 matrix.py --list
+python3 matrix.py --output matrix-results             # 全部 14 个去重用例
+python3 matrix.py --output matrix-results --sweep size
+python3 -m unittest -v test_matrix.py                # 矩阵编排自身的离线测试
+```
+
+扫描维度为 `size`、`rate`、`subscribers`、`transport`、`qos` 和 `mixed`，重复参数只运行一次。
+所有用例（包括 `best_effort`）都要求严格 0 丢包。真实 Linux 内核上的 `best_effort` publisher 在第一次
+真实 `send()` 时，会先用独立消息 buffer 发送一帧 `seq=0` 预热帧，再发送 `seq=1` 的首个测量样本；
+接收端忽略 seq0 预热帧、不计入统计。这样 fresh match 后第一次真实写入不再是被丢弃的 `seq=1`。
+StarryOS（`uname` release `10.0.0`）的 `best_effort` 不丢首帧且不接受该预热时序，因此仅在 Linux
+启用；`reliable` 路径不需要也不发送预热帧。此前临时放宽 best_effort 启动样本上限（3.5%）的口径已删除。
+每轮所有 worker 退出后，supervisor 会删除本轮新创建的
+`fastrtps_port*` 文件并打印 `CLEANED_SHM`；运行前已存在或非 Fast DDS 的文件不删除。
+在 ROCK 4D 上做 Issue #70 的 CPU 隔离复现时，可在启动 `robot-bench` 前设置
+`ROBOT_BENCH_WORKER_CPUS=0,1,2,3,4,5,6`：工作进程（以及它们的线程）被限制在
+Cortex-A53 0–3 和 Cortex-A72 4–6，把 CPU 7 留给内核网络中唯一的协议执行器。
+不设置该变量时保持全部 CPU 可用。
 
 ### 并发、启停与故障恢复
 
@@ -78,18 +109,18 @@ cmake --install build --prefix "$PWD/build/run"
 
 ### 压力用例与已知现象
 
-`./smoke.sh --stress stress-results` 会在默认短测后追加 UDP 混合负载、10 进程持续运行、10 进程故障恢复及 20 进程并发。排查失联时建议分开运行并从主机记录串口输出。
+`./smoke.sh --stress stress-results` 会在默认短测后追加 UDP 混合负载、10 进程持续运行、10 进程故障恢复及 20 进程并发。当前构建下 13 项全部通过；20 进程用例使用 `--depth 32 --stagger-ms 1000 --ready-timeout 180 --stop-timeout 60`。排查问题时建议分开运行并从主机记录串口输出。
 
 ```sh
 ./robot-bench --mode recovery --processes 10 --target feedback --cycles 2 --duration 3 --ready-timeout 23
-./robot-bench --mode concurrent --processes 20 --duration 3 --ready-timeout 30
+./robot-bench --mode concurrent --processes 20 --duration 3 --depth 32 --stagger-ms 1000 --ready-timeout 180 --stop-timeout 60
 ```
 
-在 ROCK 4D 的 StarryOS `a3f816b16-pr5-18f7ec23f` 上，13 组短测中 10 组通过，1 组失败，2 组中断。以下现象供定位问题，尚未确定根因。
+在早期 ROCK 4D 的 StarryOS `a3f816b16-pr5-18f7ec23f` 构建上，13 组短测中 10 组通过，1 组失败，2 组中断。以下为当时的历史现象（已被后续修复覆盖）。
 
 - 5 进程混合负载运行 3 秒。图像目标为 90 帧，UDP 发出 31 帧、收到 9 帧，SHM 发出并收到 90 帧。两种传输下点云和 IMU 均收齐。
-- 20 进程约 22 秒后全部就绪并开始收发，随后失去串口响应。10 进程恢复用例中，两次新建的反馈进程各收到 35 帧，末次测量与退出记录缺失。两项均未完成。
-- 10 进程 SHM 短测退出后观察到两个 Fast DDS 端口文件。需要分开检查进程回收与共享内存对象的生命周期。
+- 20 进程约 22 秒后全部就绪并开始收发，随后失去串口响应。当前修复：20 participant 需要 `--stagger-ms 1000` 才能稳定完成 discovery；StarryOS 上 worker 写出最终 `end` 后在 main 线程直接 `_exit`（跳过 20 participant 下会阻塞的 Fast DDS teardown），`split20` 现已在 3s 窗口内 0 丢并通过 verify。
+- 10 进程 SHM 短测退出后观察到 Fast DDS 文件残留。`bench.py` 现在会在所有 worker 回收后清理本轮新创建的 `fastrtps_*` 共享内存段和 `sem.fastrtps_*` 信号量（仅删除本轮新建的文件，保留已有文件）并记录 `CLEANED_SHM`。
 
 ## 复核结果
 

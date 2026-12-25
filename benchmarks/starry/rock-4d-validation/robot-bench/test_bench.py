@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from xml.etree import ElementTree
 
-from bench import options
+from bench import cleanup_fastrtps_ports, options, shm_port_names
 from verify import events, links, worker_log
 from workload import parse_size, profile, specs, topology
 
@@ -36,6 +36,14 @@ class WorkloadTests(unittest.TestCase):
             with self.subTest(args=args), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 config(*args.split())
 
+    def test_spool_dir_option(self):
+        self.assertEqual(config('ipc', '--spool-dir', '/tmp')['spool_dir'], Path('/tmp'))
+
+    def test_mixed_default_depth_is_32(self):
+        self.assertEqual(config('concurrent', '--workload', 'mixed')['depth'], 32)
+        self.assertEqual(config('concurrent', '--workload', 'light')['depth'], 8)
+        self.assertEqual(config('concurrent', '--workload', 'mixed', '--depth', '8')['depth'], 8)
+
     def test_matching_topologies(self):
         for n in [1, 5, 10, 20]:
             cfg = config('concurrent', '--processes', str(n), '--workload', 'mixed')
@@ -47,7 +55,7 @@ class WorkloadTests(unittest.TestCase):
             self.assertEqual(sorted(sum(groups, [])), sorted(nodes))
             self.assertEqual(len(nodes), max(n, 10))
             self.assertEqual([(x['size'], x['rate']) for x in nodes.values() if x['rate']],
-                             [(921600, 10), (512, 200), (2764800, 30)])
+                             [(921600, 10), (512, 200), (2764800, 30.05)])
             self.assertEqual(nodes['feedback']['inputs'], ['chassis'])
 
     def test_forced_transports(self):
@@ -100,6 +108,37 @@ class VerificationTests(unittest.TestCase):
                 run(rows, exit=-11)
             with self.assertRaises(ValueError):
                 run(rows[:-1])
+
+
+class ShmCleanupTests(unittest.TestCase):
+    def test_only_new_fastrtps_ports_are_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / 'fastrtps_port12345').write_bytes(b'new')
+            (directory / 'fastrtps_port99999').write_bytes(b'old')
+            (directory / 'unrelated').write_text('keep')
+            before = {'fastrtps_port99999', 'unrelated'}
+            self.assertEqual(shm_port_names(directory), {'fastrtps_port12345', 'fastrtps_port99999'})
+            self.assertEqual(cleanup_fastrtps_ports(before, directory), ['fastrtps_port12345'])
+            self.assertFalse((directory / 'fastrtps_port12345').exists())
+            self.assertTrue((directory / 'fastrtps_port99999').exists())
+            self.assertTrue((directory / 'unrelated').exists())
+
+    def test_new_fastrtps_segments_and_semaphores_are_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for name in ('fastrtps_abc123', 'fastrtps_abc123_el',
+                         'sem.fastrtps_port27900_mutex', 'fastrtps_old'):
+                (directory / name).write_bytes(b'x')
+            before = {'fastrtps_old'}
+            self.assertEqual(shm_port_names(directory), {
+                'fastrtps_abc123', 'fastrtps_abc123_el',
+                'sem.fastrtps_port27900_mutex', 'fastrtps_old'})
+            self.assertEqual(cleanup_fastrtps_ports(before, directory), [
+                'fastrtps_abc123', 'fastrtps_abc123_el',
+                'sem.fastrtps_port27900_mutex'])
+            self.assertTrue((directory / 'fastrtps_old').exists())
+            self.assertFalse((directory / 'fastrtps_abc123').exists())
 
 
 if __name__ == '__main__':

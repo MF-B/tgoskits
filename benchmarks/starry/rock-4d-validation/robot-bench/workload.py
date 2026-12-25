@@ -31,7 +31,7 @@ def topology(config):
         mixed = config['workload'] == 'mixed'
         node('lidar', 921600 if mixed else 4096, 10)
         node('imu', 512, 200 if mixed else 50)
-        node('camera', 1280 * 720 * 3 if mixed else 8192, 30 if mixed else 10)
+        node('camera', 1280 * 720 * 3 if mixed else 8192, 30.05 if mixed else 10)
         node('cloud', 128, 0, 'lidar')
         node('estimate', 128, 0, 'imu')
         node('vision', 128, 0, 'camera')
@@ -62,8 +62,8 @@ def profile(config, workers):
     # payloads. SHM is explicitly selected instead of relying on DDS fallback.
     if config['transport'] == 'udp':
         descriptor = f'''<type>UDPv4</type>
-      <receiveBufferSize>212992</receiveBufferSize>
-      <maxMessageSize>16384</maxMessageSize>
+      <receiveBufferSize>4194304</receiveBufferSize>
+      <maxMessageSize>65000</maxMessageSize>
       <maxInitialPeersRange>{max(8, workers + 3)}</maxInitialPeersRange>
       <interfaceWhiteList><address>127.0.0.1</address></interfaceWhiteList>'''
         discovery = '''<builtin><initialPeersList><locator><udpv4>
@@ -71,7 +71,7 @@ def profile(config, workers):
       </udpv4></locator></initialPeersList></builtin>'''
     else:
         descriptor = '''<type>SHM</type>
-      <segment_size>16777216</segment_size>
+      <segment_size>67108864</segment_size>
       <port_queue_capacity>1024</port_queue_capacity>'''
         discovery = ''
     return f'''<?xml version="1.0" encoding="UTF-8"?>

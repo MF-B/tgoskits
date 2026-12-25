@@ -80,6 +80,35 @@ impl<'a> SocketSetWrapper<'a> {
         f(socket)
     }
 
+    /// Runs a closure with a UDP socket only if its handle is still live.
+    pub fn try_with_socket_mut<T: AnySocket<'a>, R, F>(
+        &self,
+        handle: SocketHandle,
+        f: F,
+    ) -> Option<R>
+    where
+        F: FnOnce(&mut T) -> R,
+    {
+        let mut set = self.inner.lock();
+        set.try_get_mut::<T>(handle).map(f)
+    }
+
+    /// Returns the uniquely bound UDP receiver for an IPv4 loopback datagram.
+    /// Ambiguous reuse-port groups and wildcard overlaps fall back to the
+    /// normal router path.
+    pub fn udp_loopback_target(&self, dst_addr: IpAddress, dst_port: u16) -> Option<SocketHandle> {
+        let binds = self.udp_binds.lock();
+        let entries = binds.get(&dst_port)?;
+        let mut matching = entries
+            .iter()
+            .filter(|entry| entry.addr.is_none() || entry.addr == Some(dst_addr));
+        let first = matching.next()?;
+        if matching.next().is_some() {
+            return None;
+        }
+        Some(first.handle)
+    }
+
     /// Records a public UDP bind with Linux address and reuse conflict checks.
     pub fn udp_bind(
         &self,
@@ -200,5 +229,33 @@ mod tests {
         assert!(udp_binds_conflict(&plain, specific, true));
         assert!(!udp_binds_conflict(&reuse, specific, true));
         assert!(udp_binds_conflict(&reuse, None, true));
+    }
+
+    fn loopback_socket() -> udp::Socket<'static> {
+        udp::Socket::new(
+            udp::PacketBuffer::new(vec![PacketMetadata::EMPTY; 1], vec![0; 16]),
+            udp::PacketBuffer::new(vec![PacketMetadata::EMPTY; 1], vec![0; 16]),
+        )
+    }
+
+    #[test]
+    fn loopback_target_requires_one_matching_udp_binding() {
+        let sockets = SocketSetWrapper::new();
+        let loopback = addr(127, 0, 0, 1);
+        let first = sockets.add(loopback_socket());
+        sockets
+            .udp_bind(first, loopback, 4000, true, false)
+            .unwrap();
+        assert_eq!(sockets.udp_loopback_target(loopback, 4000), Some(first));
+        assert_eq!(sockets.udp_loopback_target(addr(127, 0, 0, 2), 4000), None);
+        assert_eq!(sockets.udp_loopback_target(loopback, 4001), None);
+
+        let second = sockets.add(loopback_socket());
+        sockets
+            .udp_bind(second, loopback, 4000, true, false)
+            .unwrap();
+        assert_eq!(sockets.udp_loopback_target(loopback, 4000), None);
+        sockets.remove(first);
+        assert_eq!(sockets.udp_loopback_target(loopback, 4000), Some(second));
     }
 }

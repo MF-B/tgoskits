@@ -38,7 +38,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use ax_hal::time::{NANOS_PER_MICROS, monotonic_time_nanos};
 use ax_sync::RawSpinRwLock;
@@ -56,13 +56,14 @@ use smoltcp::{
 use crate::{
     LISTEN_TABLE,
     config::{DeviceBinding, InterfaceId, RouteInfo},
-    consts::{SOCKET_BUFFER_SIZE, STANDARD_MTU},
+    consts::{ROUTER_MTU, SOCKET_BUFFER_SIZE, STANDARD_MTU},
     device::{ArpEntry, Device, DeviceRxPacket, DeviceRxPoll, NetDeviceError},
     ip_tos::EgressIpv4FragmentTos,
     rx_meta::packet_meta_for_rx_packet,
 };
 
 const DEVICE_RX_WORKER_BATCH: usize = 16;
+static NEXT_IPV6_FRAGMENT_ID: AtomicU32 = AtomicU32::new(1);
 
 /// Per-interface cumulative RX/TX byte and packet counters.
 ///
@@ -149,7 +150,7 @@ type DevicePacketBuffer = smoltcp::storage::PacketBuffer<'static, InterfaceId>;
 struct TxPacket {
     len: usize,
     meta: PacketMeta,
-    bytes: [u8; STANDARD_MTU],
+    bytes: [u8; ROUTER_MTU],
 }
 
 impl TxPacket {
@@ -161,6 +162,13 @@ impl TxPacket {
 struct OwnedRxPacket {
     metadata: RxMetadata,
     packet: DeviceRxPacket,
+}
+
+/// One IPv4 fragment waiting for non-loopback device progress.
+struct PendingFragment {
+    dev: usize,
+    next_hop: IpAddress,
+    bytes: Vec<u8>,
 }
 
 fn rx_metadata(interface_id: InterfaceId, packet: &[u8]) -> RxMetadata {
@@ -486,6 +494,16 @@ impl RouteTable {
 
 pub(crate) type SharedRouteTable = Arc<RawSpinRwLock<RouteTable>>;
 
+/// IPv4 loopback UDP datagrams delivered by the socket fast path. `/proc/net/dev`
+/// adds these to the loopback device so byte accounting includes direct delivery.
+static LOOPBACK_FAST_BYTES: AtomicU64 = AtomicU64::new(0);
+static LOOPBACK_FAST_PACKETS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn account_loopback_fastpath(payload_len: usize) {
+    LOOPBACK_FAST_BYTES.fetch_add((payload_len + 28) as u64, Ordering::Relaxed);
+    LOOPBACK_FAST_PACKETS.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Virtual smoltcp device that multiplexes all concrete devices.
 pub struct Router {
     rx_buffer: RouterPacketBuffer,
@@ -502,19 +520,23 @@ pub struct Router {
     /// held by a route or DHCP state cannot name a different device.
     devices: Vec<Option<DeviceHandle>>,
     table: SharedRouteTable,
+    /// MTU advertised to the single smoltcp `Interface`.
+    mtu: usize,
+    /// IPv4 fragments queued for non-loopback egress.
+    pending_fragments: VecDeque<PendingFragment>,
 }
 impl Router {
     /// Creates the virtual multi-device endpoint used by smoltcp.
     pub fn new(table: SharedRouteTable) -> Self {
         let rx_buffer = RouterPacketBuffer::new(
             vec![PacketMetadata::EMPTY; SOCKET_BUFFER_SIZE],
-            vec![0u8; STANDARD_MTU * SOCKET_BUFFER_SIZE],
+            vec![0u8; ROUTER_MTU * SOCKET_BUFFER_SIZE],
         );
         let tx_buffer = RingBuffer::new(vec![
             TxPacket {
                 len: 0,
                 meta: PacketMeta::default(),
-                bytes: [0; STANDARD_MTU],
+                bytes: [0; ROUTER_MTU],
             };
             SOCKET_BUFFER_SIZE
         ]);
@@ -527,7 +549,17 @@ impl Router {
             ready_rx: VecDeque::with_capacity(SOCKET_BUFFER_SIZE),
             devices: Vec::new(),
             table,
+            mtu: STANDARD_MTU,
+            pending_fragments: VecDeque::new(),
         }
+    }
+
+    /// Selects the MTU advertised to smoltcp. The public network service opts
+    /// into jumbo receipt on loopback; `Router::new` keeps the physical default
+    /// so isolated router tests retain their original MTU.
+    pub(crate) fn set_mtu(&mut self, mtu: usize) {
+        assert!(mtu <= ROUTER_MTU);
+        self.mtu = mtu;
     }
 
     /// Adds a route to the shared route table.
@@ -560,6 +592,8 @@ impl Router {
         let dev = self.device_index_for_interface_id(interface_id)?;
         self.devices[dev] = None;
         self.pending_fanout.retain(|&index| index != dev);
+        self.pending_fragments
+            .retain(|fragment| fragment.dev != dev);
         self.ipv4_multicast_memberships
             .retain(|(_, id)| *id != interface_id);
         Some(dev)
@@ -845,10 +879,21 @@ impl Router {
 
     /// Returns a per-interface snapshot of RX/TX byte and packet counters.
     pub fn net_dev_stats(&self) -> Vec<NetDevStats> {
+        let fast_bytes = LOOPBACK_FAST_BYTES.load(Ordering::Relaxed);
+        let fast_packets = LOOPBACK_FAST_PACKETS.load(Ordering::Relaxed);
         self.devices
             .iter()
             .flatten()
-            .map(DeviceHandle::stats)
+            .map(|device| {
+                let mut stats = device.stats();
+                if device.interface_id == InterfaceId::LOOPBACK {
+                    stats.rx_bytes += fast_bytes;
+                    stats.rx_packets += fast_packets;
+                    stats.tx_bytes += fast_bytes;
+                    stats.tx_packets += fast_packets;
+                }
+                stats
+            })
             .collect()
     }
 
@@ -868,9 +913,37 @@ impl Router {
             devices,
             table,
             ipv4_multicast_memberships,
+            pending_fragments,
             ..
         } = self;
-        while let Some(packet) = tx_buffer.get_allocated(0, 1).first() {
+        loop {
+            while let Some(fragment) = pending_fragments.front() {
+                let Some(device) = devices.get_mut(fragment.dev).and_then(Option::as_mut) else {
+                    pending_fragments.pop_front();
+                    continue;
+                };
+                match device.try_send(fragment.next_hop, &fragment.bytes, now()) {
+                    Ok(consumed) => {
+                        poll_next |= consumed;
+                        pending_fragments.pop_front();
+                    }
+                    Err(NetDeviceError::Again) => break,
+                    Err(error) => {
+                        warn!("{}: fragment transmit failed: {error:?}", device.name);
+                        device.count_tx_errors(1);
+                        device.drain_device_counters();
+                        pending_fragments.pop_front();
+                    }
+                }
+            }
+            if !pending_fragments.is_empty() {
+                // The head fragment hit backpressure. Keep it and the smoltcp
+                // TX packet that produced it queued for the next device wake.
+                break;
+            }
+            let Some(packet) = tx_buffer.get_allocated(0, 1).first() else {
+                break;
+            };
             let multicast_loop = packet.meta.multicast_loop;
             let packet = packet.as_bytes();
             let outcome = match IpVersion::of_packet(packet).expect("got invalid IP packet") {
@@ -883,6 +956,7 @@ impl Router {
                         dispatch_link_local_fanout(
                             devices,
                             pending_fanout,
+                            pending_fragments,
                             dst_addr,
                             packet.into_inner(),
                         )
@@ -894,16 +968,20 @@ impl Router {
                             ipv4_multicast_memberships,
                             packet.into_inner(),
                             multicast_loop,
+                            pending_fragments,
                         )
                     } else {
                         dispatch_unicast_packet(
                             rx_buffer,
                             devices,
                             table,
-                            src_addr,
-                            dst_addr,
-                            packet.into_inner(),
                             sockets,
+                            pending_fragments,
+                            UnicastDispatchPacket {
+                                src_addr,
+                                dst_addr,
+                                packet: packet.into_inner(),
+                            },
                         )
                     }
                 }
@@ -916,6 +994,7 @@ impl Router {
                         dispatch_link_local_fanout(
                             devices,
                             pending_fanout,
+                            pending_fragments,
                             dst_addr,
                             packet.into_inner(),
                         )
@@ -924,10 +1003,13 @@ impl Router {
                             rx_buffer,
                             devices,
                             table,
-                            src_addr,
-                            dst_addr,
-                            packet.into_inner(),
                             sockets,
+                            pending_fragments,
+                            UnicastDispatchPacket {
+                                src_addr,
+                                dst_addr,
+                                packet: packet.into_inner(),
+                            },
                         )
                     }
                 }
@@ -945,7 +1027,7 @@ impl Router {
                 }
             }
         }
-        if tx_buffer.is_empty() {
+        if tx_buffer.is_empty() && pending_fragments.is_empty() {
             // Reuse the hot slots after a drained batch instead of rotating
             // through the entire allocation for shallow TX queues.
             tx_buffer.clear();
@@ -957,9 +1039,45 @@ impl Router {
 fn dispatch_link_local_fanout(
     devices: &mut [Option<DeviceHandle>],
     pending: &mut Vec<usize>,
+    pending_fragments: &mut VecDeque<PendingFragment>,
     dst_addr: IpAddress,
     packet: &[u8],
 ) -> DispatchOutcome {
+    if packet.len() > STANDARD_MTU {
+        let fragments = match IpVersion::of_packet(packet) {
+            Ok(IpVersion::Ipv4) => fragment_ipv4(packet),
+            Ok(IpVersion::Ipv6) => fragment_ipv6(packet, next_ipv6_fragment_ident()),
+            Err(_) => Vec::new(),
+        };
+        if fragments.is_empty() {
+            warn!("link-local packet exceeds MTU and cannot be fragmented");
+            for device in devices.iter_mut().flatten() {
+                if device.interface_id != InterfaceId::LOOPBACK {
+                    device.count_tx_dropped(1);
+                }
+            }
+            return DispatchOutcome::Consumed(false);
+        }
+        let mut queued = false;
+        for (index, slot) in devices.iter_mut().enumerate() {
+            let Some(device) = slot.as_mut() else {
+                continue;
+            };
+            if device.interface_id == InterfaceId::LOOPBACK {
+                continue;
+            }
+            for bytes in &fragments {
+                pending_fragments.push_back(PendingFragment {
+                    dev: index,
+                    next_hop: dst_addr,
+                    bytes: bytes.clone(),
+                });
+                queued = true;
+            }
+        }
+        pending.clear();
+        return DispatchOutcome::Consumed(queued);
+    }
     if pending.is_empty() {
         // Snapshot the eligible ports once for this head packet. Reuse the
         // allocation across packets; no packet copy is needed for retry.
@@ -995,21 +1113,123 @@ fn dispatch_link_local_fanout(
     }
 }
 
+/// Split one IPv4 packet into fragments that each fit `STANDARD_MTU`.
+///
+/// The router's smoltcp-facing MTU may be jumbo for loopback. This helper is
+/// only used for non-loopback unicast egress. The original header (including
+/// options), identification, DSCP/ECN and pre-existing fragment offset are
+/// preserved; each fragment gets its own length, offset, MF bit and checksum.
+fn fragment_ipv4(packet: &[u8]) -> Vec<Vec<u8>> {
+    let Ok(ip) = Ipv4Packet::new_checked(packet) else {
+        return Vec::new();
+    };
+    if ip.dont_frag() {
+        return Vec::new();
+    }
+    let header_len = ip.header_len() as usize;
+    let total_len = ip.total_len() as usize;
+    if header_len < 20 || header_len > total_len || total_len > packet.len() {
+        return Vec::new();
+    }
+    let payload = &packet[header_len..total_len];
+    let max_payload = (STANDARD_MTU - header_len) / 8 * 8;
+    if max_payload == 0 {
+        return Vec::new();
+    }
+    let original_offset = ip.frag_offset() as usize;
+    let original_more = ip.more_frags();
+    let mut fragments = Vec::with_capacity(payload.len().div_ceil(max_payload));
+    let mut consumed = 0;
+    while consumed < payload.len() {
+        let end = (consumed + max_payload).min(payload.len());
+        let fragment_len = header_len + (end - consumed);
+        let mut bytes = vec![0u8; fragment_len];
+        bytes[..header_len].copy_from_slice(&packet[..header_len]);
+        bytes[header_len..].copy_from_slice(&payload[consumed..end]);
+        let mut fragment = Ipv4Packet::new_unchecked(bytes.as_mut_slice());
+        fragment.set_total_len(fragment_len as u16);
+        fragment.set_frag_offset((original_offset + consumed) as u16);
+        fragment.set_more_frags(original_more || end < payload.len());
+        fragment.fill_checksum();
+        fragments.push(bytes);
+        consumed = end;
+    }
+    fragments
+}
+
+/// Split an IPv6 packet into RFC 8200 fragments that fit `STANDARD_MTU`.
+///
+/// The base header, traffic class/flow label and original next-header value
+/// are preserved. Each fragment has the standard 8-byte Fragment header
+/// inserted immediately after the 40-byte IPv6 header; fragmentable payload
+/// chunks are 8-octet aligned, and all fragments share one identification.
+fn fragment_ipv6(packet: &[u8], ident: u32) -> Vec<Vec<u8>> {
+    let Ok(ip) = Ipv6Packet::new_checked(packet) else {
+        return Vec::new();
+    };
+    if packet.len() < 40 || packet[6] == 44 {
+        return Vec::new();
+    }
+    let payload_len = ip.payload_len() as usize;
+    if 40 + payload_len > packet.len() {
+        return Vec::new();
+    }
+    let payload = &packet[40..40 + payload_len];
+    let max_payload = (STANDARD_MTU - 40 - 8) / 8 * 8;
+    if max_payload == 0 {
+        return Vec::new();
+    }
+    let mut fragments = Vec::with_capacity(payload.len().div_ceil(max_payload));
+    let mut consumed = 0;
+    while consumed < payload.len() {
+        let end = (consumed + max_payload).min(payload.len());
+        let chunk = &payload[consumed..end];
+        let mut bytes = vec![0u8; 40 + 8 + chunk.len()];
+        bytes[..40].copy_from_slice(&packet[..40]);
+        bytes[4..6].copy_from_slice(&((chunk.len() + 8) as u16).to_be_bytes());
+        let original_next_header = packet[6];
+        bytes[6] = 44;
+        bytes[40] = original_next_header;
+        bytes[41] = 0;
+        let offset_and_flags = (((consumed / 8) as u16) << 3) | u16::from(end < payload.len());
+        bytes[42..44].copy_from_slice(&offset_and_flags.to_be_bytes());
+        bytes[44..48].copy_from_slice(&ident.to_be_bytes());
+        bytes[48..].copy_from_slice(chunk);
+        fragments.push(bytes);
+        consumed = end;
+    }
+    fragments
+}
+
+fn next_ipv6_fragment_ident() -> u32 {
+    NEXT_IPV6_FRAGMENT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DispatchOutcome {
     Consumed(bool),
     Retry(bool),
 }
 
+struct UnicastDispatchPacket<'a> {
+    src_addr: IpAddress,
+    dst_addr: IpAddress,
+    packet: &'a [u8],
+}
+
 fn dispatch_unicast_packet(
     rx_buffer: &mut RouterPacketBuffer,
     devices: &mut [Option<DeviceHandle>],
     table: &SharedRouteTable,
-    src_addr: IpAddress,
-    dst_addr: IpAddress,
-    packet: &[u8],
     sockets: &mut SocketSet<'_>,
+    pending_fragments: &mut VecDeque<PendingFragment>,
+    unicast: UnicastDispatchPacket<'_>,
 ) -> DispatchOutcome {
+    let UnicastDispatchPacket {
+        src_addr,
+        dst_addr,
+        packet,
+    } = unicast;
     let route = {
         let routes = table.read();
         let Some(route) = routes.select_route_for_source(&dst_addr, &src_addr) else {
@@ -1048,6 +1268,32 @@ fn dispatch_unicast_packet(
             dev.count_rx_dropped(1);
         }
         DispatchOutcome::Consumed(ok)
+    } else if packet.len() > STANDARD_MTU {
+        // The router advertises a jumbo MTU so loopback can carry large UDP
+        // datagrams. Physical egress is still limited to STANDARD_MTU: split
+        // IPv4/IPv6 unicast here, after route selection. A packet with DF set
+        // or one that cannot be parsed is dropped and counted instead of
+        // handing more than STANDARD_MTU to L2.
+        let fragments = match &dst_addr {
+            IpAddress::Ipv4(_) => fragment_ipv4(packet),
+            IpAddress::Ipv6(_) => fragment_ipv6(packet, next_ipv6_fragment_ident()),
+        };
+        if fragments.is_empty() {
+            warn!(
+                "{}: packet to {} exceeds MTU and cannot be fragmented",
+                dev.name, dst_addr
+            );
+            dev.count_tx_dropped(1);
+            return DispatchOutcome::Consumed(false);
+        }
+        for bytes in fragments {
+            pending_fragments.push_back(PendingFragment {
+                dev: route.dev,
+                next_hop: route.next_hop,
+                bytes,
+            });
+        }
+        DispatchOutcome::Consumed(true)
     } else {
         match dev.try_send(route.next_hop, packet, now()) {
             Ok(consumed) => DispatchOutcome::Consumed(consumed),
@@ -1086,6 +1332,7 @@ fn dispatch_ipv4_multicast_packet(
     memberships: &[(Ipv4Address, InterfaceId)],
     bytes: &[u8],
     multicast_loop: bool,
+    pending_fragments: &mut VecDeque<PendingFragment>,
 ) -> DispatchOutcome {
     let packet = Ipv4Packet::new_checked(bytes).expect("smoltcp emitted an IPv4 packet");
     let group = packet.dst_addr();
@@ -1101,13 +1348,34 @@ fn dispatch_ipv4_multicast_packet(
     };
     let mut poll_next = false;
     if packet.hop_limit() != 0 && device.interface_id != InterfaceId::LOOPBACK {
-        match device.try_send(IpAddress::Ipv4(group), bytes, now()) {
-            Ok(sent) => poll_next |= sent,
-            Err(NetDeviceError::Again) => return DispatchOutcome::Retry(false),
-            Err(error) => {
-                warn!("{}: multicast transmit failed: {error:?}", device.name);
-                device.count_tx_errors(1);
+        if bytes.len() > STANDARD_MTU {
+            let fragments = fragment_ipv4(bytes);
+            if fragments.is_empty() {
+                warn!(
+                    "{}: multicast packet exceeds MTU and cannot be fragmented",
+                    device.name
+                );
+                device.count_tx_dropped(1);
                 device.drain_device_counters();
+            } else {
+                for bytes in fragments {
+                    pending_fragments.push_back(PendingFragment {
+                        dev: route.dev,
+                        next_hop: IpAddress::Ipv4(group),
+                        bytes,
+                    });
+                }
+                poll_next = true;
+            }
+        } else {
+            match device.try_send(IpAddress::Ipv4(group), bytes, now()) {
+                Ok(sent) => poll_next |= sent,
+                Err(NetDeviceError::Again) => return DispatchOutcome::Retry(false),
+                Err(error) => {
+                    warn!("{}: multicast transmit failed: {error:?}", device.name);
+                    device.count_tx_errors(1);
+                    device.drain_device_counters();
+                }
             }
         }
     }
@@ -1154,8 +1422,8 @@ impl smoltcp::phy::TxToken for TxToken<'_> {
         F: FnOnce(&mut [u8]) -> R,
     {
         assert!(
-            len <= STANDARD_MTU,
-            "smoltcp TX must respect the router IP MTU"
+            len <= ROUTER_MTU,
+            "smoltcp TX must respect the router maximum IP packet size"
         );
         // receive()/transmit() checked for a free MTU-sized slot. This token's
         // exclusive borrow prevents any intervening enqueue before consume().
@@ -1305,9 +1573,10 @@ impl smoltcp::phy::Device for Router {
     fn capabilities(&self) -> DeviceCapabilities {
         let mut caps = DeviceCapabilities::default();
         caps.medium = Medium::Ip;
-        // This device carries bare IP, so 1500 is the IPv4 packet MTU. Large
-        // datagrams are fragmented by smoltcp before they reach TX slots or L2.
-        caps.max_transmission_unit = STANDARD_MTU;
+        // The public network service opts into jumbo loopback; isolated router
+        // tests keep the 1500-byte default. Physical egress fragments or
+        // rejects packets above STANDARD_MTU before L2.
+        caps.max_transmission_unit = self.mtu;
         caps.max_burst_size = Some(SOCKET_BUFFER_SIZE);
         // smoltcp does not distinguish raw transport payloads from stack-
         // generated TCP packets at the TxToken boundary. Keep software TX
@@ -2119,6 +2388,7 @@ mod tests {
             vec![0u8; super::STANDARD_MTU],
         );
         let mut sockets = SocketSet::new(vec![]);
+        let mut pending_fragments = VecDeque::new();
 
         let src_addr = SRC0;
         let dst_addr = IpAddress::Ipv4(Ipv4Address::new(203, 0, 113, 10));
@@ -2130,10 +2400,13 @@ mod tests {
             &mut rx_buffer,
             &mut devices,
             &shared_table,
-            src_addr,
-            dst_addr,
-            &packet,
             &mut sockets,
+            &mut pending_fragments,
+            UnicastDispatchPacket {
+                src_addr,
+                dst_addr,
+                packet: &packet,
+            },
         );
 
         assert_eq!(
@@ -3026,5 +3299,104 @@ mod ipv4_fragment_tests {
                 "backpressure duplicated or lost a fragment"
             );
         }
+    }
+}
+
+#[cfg(all(test, feature = "host-test"))]
+mod jumbo_ipv4_tests {
+    use smoltcp::wire::IpProtocol;
+
+    use super::*;
+
+    fn packet(len: usize, dont_frag: bool) -> Vec<u8> {
+        let mut bytes = vec![0u8; len];
+        {
+            let mut packet = Ipv4Packet::new_unchecked(bytes.as_mut_slice());
+            packet.set_version(4);
+            packet.set_header_len(20);
+            packet.set_dscp(0x2e);
+            packet.set_ecn(2);
+            packet.set_total_len(len as u16);
+            packet.set_ident(0x4321);
+            packet.set_dont_frag(dont_frag);
+            packet.set_hop_limit(64);
+            packet.set_next_header(IpProtocol::Udp);
+            packet.set_src_addr(Ipv4Address::new(10, 0, 0, 2));
+            packet.set_dst_addr(Ipv4Address::new(10, 0, 0, 3));
+            for (index, byte) in packet.payload_mut().iter_mut().enumerate() {
+                *byte = index.wrapping_mul(37) as u8;
+            }
+            packet.fill_checksum();
+        }
+        bytes
+    }
+
+    #[test]
+    fn jumbo_ipv4_is_split_to_link_mtu_and_reassembles() {
+        let bytes = packet(20 + 4980, false);
+        let fragments = fragment_ipv4(&bytes);
+        assert_eq!(fragments.len(), 4);
+        let mut payload = Vec::new();
+        for (index, fragment) in fragments.iter().enumerate() {
+            assert!(fragment.len() <= STANDARD_MTU);
+            let packet = Ipv4Packet::new_checked(fragment.as_slice()).unwrap();
+            assert_eq!(packet.total_len() as usize, fragment.len());
+            assert!(packet.verify_checksum());
+            assert_eq!(packet.ident(), 0x4321);
+            assert_eq!(packet.dscp(), 0x2e);
+            assert_eq!(packet.ecn(), 2);
+            assert_eq!(packet.frag_offset() as usize, index * 1480);
+            assert_eq!(packet.more_frags(), index + 1 < 4);
+            assert!(!packet.dont_frag());
+            payload.extend_from_slice(packet.payload());
+        }
+        assert_eq!(payload, bytes[20..]);
+    }
+
+    #[test]
+    fn dont_fragment_packet_is_rejected_instead_of_split() {
+        assert!(fragment_ipv4(&packet(20 + 4980, true)).is_empty());
+    }
+
+    fn ipv6_packet(payload_len: usize) -> Vec<u8> {
+        let mut bytes = vec![0u8; 40 + payload_len];
+        bytes[0..4].copy_from_slice(&[0x60, 0x12, 0x34, 0x56]);
+        bytes[4..6].copy_from_slice(&(payload_len as u16).to_be_bytes());
+        bytes[6] = 17; // UDP
+        bytes[7] = 64;
+        bytes[8..24].copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
+        bytes[24..40]
+            .copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3]);
+        for (index, byte) in bytes[40..].iter_mut().enumerate() {
+            *byte = index.wrapping_mul(37) as u8;
+        }
+        bytes
+    }
+
+    #[test]
+    fn jumbo_ipv6_is_split_with_fragment_headers_and_reassembles() {
+        let bytes = ipv6_packet(4980);
+        let fragments = fragment_ipv6(&bytes, 0x1234_5678);
+        assert_eq!(fragments.len(), 4);
+        let mut payload = Vec::new();
+        for (index, fragment) in fragments.iter().enumerate() {
+            assert!(fragment.len() <= STANDARD_MTU);
+            let packet = Ipv6Packet::new_checked(fragment.as_slice()).unwrap();
+            assert_eq!(packet.payload_len() as usize, fragment.len() - 40);
+            assert_eq!(fragment[0..4], bytes[0..4]);
+            assert_eq!(fragment[6], 44);
+            assert_eq!(fragment[7], bytes[7]);
+            assert_eq!(fragment[40], bytes[6]);
+            assert_eq!(fragment[41], 0);
+            let offset_and_flags = u16::from_be_bytes([fragment[42], fragment[43]]);
+            assert_eq!((offset_and_flags >> 3) as usize, index * 1448 / 8);
+            assert_eq!(offset_and_flags & 1 != 0, index + 1 < 4);
+            assert_eq!(
+                u32::from_be_bytes(fragment[44..48].try_into().unwrap()),
+                0x1234_5678
+            );
+            payload.extend_from_slice(&fragment[48..]);
+        }
+        assert_eq!(payload, bytes[40..]);
     }
 }

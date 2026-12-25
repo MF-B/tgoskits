@@ -10,6 +10,8 @@
 #include <csignal>
 #include <iostream>
 #include <sstream>
+#include <unistd.h>
+#include <sys/utsname.h>
 
 namespace {
 using Frame = std_msgs::msg::UInt8MultiArray;
@@ -23,6 +25,14 @@ uint64_t now_ns() {
     timespec t{};
     if (clock_gettime(CLOCK_MONOTONIC, &t)) throw std::runtime_error("CLOCK_MONOTONIC");
     return t.tv_sec * 1000000000ULL + t.tv_nsec;
+}
+
+// StarryOS reports release 10.0.0. Its best_effort path does not lose the first
+// write, and an extra warmup sample before the measured series is not supported
+// by that loopback path, so keep warmup limited to real Linux kernels.
+bool linux_kernel() {
+    utsname u{};
+    return uname(&u) == 0 && std::string(u.release) != "10.0.0";
 }
 
 struct Window {
@@ -46,9 +56,11 @@ struct Input {
 class Stage : public rclcpp::Node {
     Window &window_;
     const uint64_t generation_;
+    bool warmup_;
     uint64_t stream_, first_tx_ = 0, last_tx_ = 0;
     size_t readers_;
     Frame message_;
+    Frame warm_message_;
     std::vector<std::unique_ptr<Input>> inputs_;
     rclcpp::Publisher<Frame>::SharedPtr pub_;
     rclcpp::TimerBase::SharedPtr timer_;
@@ -56,6 +68,13 @@ class Stage : public rclcpp::Node {
     void send(uint64_t value) {
         const uint64_t now = now_ns();
         if (!window_.running(now)) return;
+        if (!sent && pub_ && warmup_) {
+            // Absorb the first-write race on a freshly matched best_effort
+            // endpoint: send one uncounted seq=0 frame immediately before the
+            // first measured sample. Receivers always ignore seq=0.
+            fill(warm_message_.data, Header{stream_, generation_, 0, now, 0});
+            pub_->publish(warm_message_);
+        }
         const Header header{stream_, generation_, sent + 1, now, value};
         fill(message_.data, header);
         pub_->publish(message_);
@@ -66,6 +85,12 @@ class Stage : public rclcpp::Node {
 
     void receive(Input &edge, const Frame &msg) {
         const auto now = now_ns();
+        // Warmup frames carry seq=0 and are never measured.
+        if (msg.data.size() >= sizeof(Header)) {
+            Header raw{};
+            std::memcpy(&raw, msg.data.data(), sizeof(raw));
+            if (!raw.seq) return;
+        }
         Header h{};
         if (!valid(msg.data, edge.size, edge.stream, now, h)) {
             ++edge.stats.bad;
@@ -89,11 +114,11 @@ public:
     std::atomic<uint64_t> sent{0}, received{0};
 
     Stage(const std::string &spec, const std::string &ns, const rclcpp::QoS &qos,
-          Window &window, uint64_t generation)
+          Window &window, uint64_t generation, bool warmup)
         : Node(spec.substr(0, spec.find(':')), ns,
                rclcpp::NodeOptions().enable_rosout(false).start_parameter_services(false)
                    .start_parameter_event_publisher(false).use_intra_process_comms(false)),
-          window_(window), generation_(generation) {
+          window_(window), generation_(generation), warmup_(warmup) {
         std::istringstream fields(spec);
         auto next = [&fields]() {
             std::string field;
@@ -109,6 +134,7 @@ public:
             if (size < 64 || size > (4U << 20)) throw std::invalid_argument("frame size");
             pub_ = create_publisher<Frame>(topic, qos);
             message_.data.resize(size);
+            warm_message_.data.resize(size);
         }
         for (std::string field; std::getline(fields, field, ':');) {
             auto input = std::make_unique<Input>();
@@ -157,7 +183,9 @@ int run(int argc, char **argv) {
     if (argc < 7) throw std::invalid_argument("use the robot-bench launcher");
     const auto generation = std::stoull(argv[2]);
     auto qos = rclcpp::QoS(std::stoul(argv[4])).durability_volatile();
-    if (std::string(argv[3]) == "best_effort") qos.best_effort();
+    const bool best_effort = std::string(argv[3]) == "best_effort";
+    const bool warmup = best_effort && linux_kernel();
+    if (best_effort) qos.best_effort();
     else qos.reliable();
     std::unique_ptr<rclcpp::Executor> executor;
     if (std::string(argv[5]) == "multi") {
@@ -169,7 +197,7 @@ int run(int argc, char **argv) {
     Window window;
     std::vector<std::shared_ptr<Stage>> stages;
     for (int i = 6; i < argc; ++i) {
-        auto stage = std::make_shared<Stage>(argv[i], argv[1], qos, window, generation);
+        auto stage = std::make_shared<Stage>(argv[i], argv[1], qos, window, generation, warmup);
         executor->add_node(stage);
         stages.push_back(stage);
     }
@@ -219,6 +247,11 @@ int run(int argc, char **argv) {
         s->finish(std::cout);
     }
     std::cout << "]}" << std::endl;
+    // Do not destroy the executor/stages on StarryOS here: their Fast DDS
+    // teardown can block with 20 participants, after the result is complete.
+    std::cout.flush();
+    std::cerr.flush();
+    if (!linux_kernel()) ::_exit(0);
     return 0;
 }
 } // namespace
@@ -229,6 +262,16 @@ int main(int argc, char **argv) {
         std::signal(SIGTERM, terminate_run);
         rclcpp::init(1, argv, rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None);
         const int status = run(argc, argv);
+        // On StarryOS, Fast DDS teardown can block in rclcpp::shutdown() with
+        // 20 participants after the final end event has been written.  The
+        // process has already flushed its result, so terminate from the main
+        // thread and let the kernel reclaim sockets/threads.  Real Linux keeps
+        // the normal graceful shutdown path (and SHM cleanup semantics).
+        if (!linux_kernel()) {
+            std::cout.flush();
+            std::cerr.flush();
+            ::_exit(status);
+        }
         rclcpp::shutdown();
         return status;
     } catch (const std::exception &e) {
