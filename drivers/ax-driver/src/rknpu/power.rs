@@ -21,6 +21,14 @@ pub(super) const ACTIVE: Point = Point {
     uv: 800_000,
 };
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+enum GateState {
+    #[default]
+    Awake,
+    Gating,
+    Gated,
+}
+
 impl Point {
     pub fn for_rate(hz: u32) -> Result<Self, Error> {
         [IDLE, ACTIVE]
@@ -34,6 +42,16 @@ pub(super) trait Hardware {
     fn read(&mut self) -> Result<Point, Error>;
     fn set_voltage(&mut self, uv: u32) -> Result<(), Error>;
     fn set_rate(&mut self, hz: u32) -> Result<(), Error>;
+
+    /// Enter the deepest idle state. `Ok(false)` means the backend does not
+    /// implement it and the existing low-OPP idle behaviour must be retained.
+    fn power_off_idle(&mut self) -> Result<bool, Error> {
+        Ok(false)
+    }
+
+    fn power_on_idle(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 fn verify(hw: &mut impl Hardware, expected: Point, meter: &Meter) -> Result<(), Error> {
@@ -93,6 +111,7 @@ fn transition(hw: &mut impl Hardware, hz: u32, meter: &Meter) -> Result<Point, E
 }
 
 const WINDOW_NS: u64 = 100_000_000;
+const IDLE_GATE_QUIET_WINDOWS: u8 = 5;
 
 #[derive(Default)]
 struct Activity {
@@ -102,6 +121,8 @@ struct Activity {
     suspended: bool,
     suspension_epoch: u64,
     quarantined: bool,
+    gate: GateState,
+    pending_wakes: u32,
 }
 
 impl Activity {
@@ -139,6 +160,20 @@ pub(super) struct Execution {
     mask: u32,
 }
 
+/// Keeps the governor from powering the NPU down while a submit is between
+/// admission and obtaining its lease. Dropping an unsuccessful attempt also
+/// releases the reservation.
+pub(super) struct WakeReservation {
+    meter: Arc<Meter>,
+}
+
+impl Drop for WakeReservation {
+    fn drop(&mut self) {
+        let mut activity = self.meter.activity.lock();
+        activity.pending_wakes = activity.pending_wakes.saturating_sub(1);
+    }
+}
+
 impl Drop for Execution {
     fn drop(&mut self) {
         let mut activity = self.meter.activity.lock();
@@ -161,9 +196,25 @@ impl Meter {
         self.activity.lock().admission_epoch()
     }
 
+    pub(super) fn reserve_wake(self: &Arc<Self>) -> Result<(WakeReservation, bool), Error> {
+        let mut activity = self.activity.lock();
+        activity.admission_epoch()?;
+        activity.pending_wakes = activity.pending_wakes.saturating_add(1);
+        let must_resume = activity.gate != GateState::Awake;
+        Ok((
+            WakeReservation {
+                meter: Arc::clone(self),
+            },
+            must_resume,
+        ))
+    }
+
     pub(super) fn begin(self: &Arc<Self>, mask: u32, epoch: u64) -> Result<Execution, Error> {
         let mut activity = self.activity.lock();
         if activity.admission_epoch()? != epoch {
+            return Err(Error::PowerSuspended);
+        }
+        if activity.gate != GateState::Awake {
             return Err(Error::PowerSuspended);
         }
         if mask == 0 || mask & !3 != 0 || mask & activity.running != 0 {
@@ -193,6 +244,7 @@ pub(super) struct Governor<H> {
     point: Point,
     previous_ns: u64,
     quiet: u8,
+    gate_unavailable: bool,
 }
 
 impl<H: Hardware> Governor<H> {
@@ -207,6 +259,7 @@ impl<H: Hardware> Governor<H> {
             point: ACTIVE,
             previous_ns: 0,
             quiet: 0,
+            gate_unavailable: false,
         }
     }
 
@@ -257,6 +310,9 @@ impl<H: Hardware> Governor<H> {
     ) -> Result<u32, Error> {
         let target = Point::for_rate(hz)?;
         self.meter.check_online()?;
+        if self.meter.activity.lock().gate != GateState::Awake {
+            self.resume_idle_power()?;
+        }
         // The controller is exclusively borrowed until commit. A new task
         // cannot sample an incomplete policy. Allocation/publication failure
         // precedes the first hardware write and cannot change the old window.
@@ -313,6 +369,75 @@ impl<H: Hardware> Governor<H> {
             );
             self.switch(point, false)?;
         }
+        self.maybe_power_off();
+        Ok(())
+    }
+
+    fn maybe_power_off(&mut self) {
+        if self.gate_unavailable || self.point != IDLE || self.quiet < IDLE_GATE_QUIET_WINDOWS {
+            return;
+        }
+        {
+            let mut activity = self.meter.activity.lock();
+            if activity.quarantined
+                || activity.gate != GateState::Awake
+                || activity.running != 0
+                || activity.pending_wakes != 0
+            {
+                return;
+            }
+            // New arrivals observe Gating and wait for the controller lock.
+            activity.gate = GateState::Gating;
+        }
+        log::info!("rknpu idle gate: entering clock-gated state");
+        match self.hw.power_off_idle() {
+            Ok(true) => {
+                self.meter.activity.lock().gate = GateState::Gated;
+                log::info!("rknpu idle clocks gated");
+            }
+            Ok(false) => {
+                self.meter.activity.lock().gate = GateState::Awake;
+                self.gate_unavailable = true;
+            }
+            Err(Error::Quarantined) => {
+                // The hardware could not be put back into a confirmed state.
+                // Keep the gate non-awake and quarantine admission instead of
+                // falling back to "awake" on a partially powered domain.
+                self.meter.quarantine();
+                self.meter.activity.lock().gate = GateState::Gated;
+                self.worker = Weak::new();
+                log::warn!("rknpu idle gate rollback could not be confirmed; device quarantined");
+            }
+            Err(error) => {
+                self.meter.activity.lock().gate = GateState::Awake;
+                self.gate_unavailable = true;
+                log::warn!("rknpu idle gate failed, keeping DVFS idle: {error:?}");
+            }
+        }
+    }
+
+    /// Called with the controller lock held before a new submission claims a
+    /// core. The caller must already own a `WakeReservation`.
+    pub(super) fn resume_idle_power(&mut self) -> Result<(), Error> {
+        let gate = {
+            let activity = self.meter.activity.lock();
+            activity.admission_epoch()?;
+            activity.gate
+        };
+        match gate {
+            GateState::Awake => return Ok(()),
+            GateState::Gated => {}
+            GateState::Gating => return Err(Error::PowerSuspended),
+        }
+        self.hw.power_on_idle()?;
+        let actual = self.hw.read()?;
+        if actual != self.point {
+            return Err(Error::InvalidData);
+        }
+        let mut activity = self.meter.activity.lock();
+        activity.admission_epoch()?;
+        activity.gate = GateState::Awake;
+        self.quiet = 0;
         Ok(())
     }
 }
@@ -457,7 +582,7 @@ mod tests {
         )
     }
 
-    fn start(control: &mut Governor<Sequence>, point: Point) -> GovernorWorker {
+    fn start<H: Hardware>(control: &mut Governor<H>, point: Point) -> GovernorWorker {
         let mut handle = None;
         assert_eq!(
             control.request(point.hz, |worker| {
@@ -769,5 +894,180 @@ mod tests {
             control.request(IDLE.hz, |_| panic!("terminal device")),
             Err(Error::Quarantined)
         );
+    }
+
+    struct IdleGateSequence {
+        at: Point,
+        gated: bool,
+        gate_calls: u32,
+        resume_calls: u32,
+        fail_gate: bool,
+    }
+
+    impl Hardware for IdleGateSequence {
+        fn read(&mut self) -> Result<Point, Error> {
+            Ok(self.at)
+        }
+
+        fn set_voltage(&mut self, uv: u32) -> Result<(), Error> {
+            self.at.uv = uv;
+            Ok(())
+        }
+
+        fn set_rate(&mut self, hz: u32) -> Result<(), Error> {
+            self.at.hz = hz;
+            Ok(())
+        }
+
+        fn power_off_idle(&mut self) -> Result<bool, Error> {
+            self.gate_calls += 1;
+            if self.fail_gate {
+                return Err(Error::InvalidData);
+            }
+            self.gated = true;
+            Ok(true)
+        }
+
+        fn power_on_idle(&mut self) -> Result<(), Error> {
+            self.resume_calls += 1;
+            self.gated = false;
+            Ok(())
+        }
+    }
+
+    fn gated_governor() -> Governor<IdleGateSequence> {
+        NOW.set(0);
+        Governor::new(
+            IdleGateSequence {
+                at: ACTIVE,
+                gated: false,
+                gate_calls: 0,
+                resume_calls: 0,
+                fail_gate: false,
+            },
+            clock,
+        )
+    }
+
+    fn poll_windows<H: Hardware>(control: &mut Governor<H>, worker: &GovernorWorker, count: u32) {
+        for _ in 0..count {
+            NOW.set(NOW.get() + WINDOW_NS);
+            control.poll(worker).unwrap();
+        }
+    }
+
+    #[test]
+    fn idle_gate_waits_for_quiet_idle_and_resumes_before_begin() {
+        let mut control = gated_governor();
+        let worker = start(&mut control, ACTIVE);
+        poll_windows(&mut control, &worker, 2);
+        assert_eq!(control.read(), Ok(ACTIVE));
+        poll_windows(&mut control, &worker, 1);
+        assert_eq!(control.read(), Ok(IDLE));
+        assert!(!control.hw.gated);
+        poll_windows(&mut control, &worker, 2);
+        assert!(control.hw.gated);
+        assert_eq!(control.hw.gate_calls, 1);
+
+        let (reservation, must_resume) = control.meter.reserve_wake().unwrap();
+        assert!(must_resume);
+        control.resume_idle_power().unwrap();
+        assert!(!control.hw.gated);
+        assert_eq!(control.hw.at, IDLE);
+        let epoch = control.meter.admission_epoch().unwrap();
+        let execution = control.meter.begin(1, epoch).unwrap();
+        drop(reservation);
+        NOW.set(NOW.get() + 1_000_000);
+        drop(execution);
+        poll_windows(&mut control, &worker, 1);
+        assert!(!control.hw.gated);
+        assert_eq!(control.quiet, 0);
+        poll_windows(&mut control, &worker, 5);
+        assert!(control.hw.gated);
+        assert_eq!(control.hw.gate_calls, 2);
+    }
+
+    #[test]
+    fn pending_admission_keeps_npu_awake_until_its_wake_reservation_drops() {
+        let mut control = gated_governor();
+        let worker = start(&mut control, ACTIVE);
+        let (reservation, must_resume) = control.meter.reserve_wake().unwrap();
+        assert!(!must_resume);
+        poll_windows(&mut control, &worker, 8);
+        assert_eq!(control.read(), Ok(IDLE));
+        assert!(!control.hw.gated);
+        assert_eq!(control.hw.gate_calls, 0);
+        drop(reservation);
+        poll_windows(&mut control, &worker, 5);
+        assert!(control.hw.gated);
+        assert_eq!(control.hw.gate_calls, 1);
+    }
+
+    #[test]
+    fn gate_failure_keeps_confirmed_low_opp_and_does_not_retire_worker() {
+        let mut control = gated_governor();
+        control.hw.fail_gate = true;
+        let worker = start(&mut control, ACTIVE);
+        poll_windows(&mut control, &worker, 8);
+        assert_eq!(control.read(), Ok(IDLE));
+        assert!(!control.hw.gated);
+        assert!(control.gate_unavailable);
+        assert_eq!(control.hw.gate_calls, 1);
+        poll_windows(&mut control, &worker, 3);
+        assert_eq!(control.hw.gate_calls, 1);
+        control.poll(&worker).unwrap();
+    }
+
+    #[test]
+    fn explicit_power_request_resumes_a_gated_npu_before_transition() {
+        let mut control = gated_governor();
+        let worker = start(&mut control, ACTIVE);
+        poll_windows(&mut control, &worker, 8);
+        assert!(control.hw.gated);
+        assert_eq!(
+            control.request(IDLE.hz, |_| panic!("the existing worker must be reused")),
+            Ok(IDLE.hz)
+        );
+        assert!(!control.hw.gated);
+        assert_eq!(control.hw.resume_calls, 1);
+        assert_eq!(control.read(), Ok(IDLE));
+        poll_windows(&mut control, &worker, 5);
+        assert!(control.hw.gated);
+        assert_eq!(control.hw.gate_calls, 2);
+    }
+
+    #[test]
+    fn review_bad_resume_readback_must_block_the_next_submit() {
+        let mut control = gated_governor();
+        let worker = start(&mut control, ACTIVE);
+        poll_windows(&mut control, &worker, 5);
+        assert!(control.hw.gated);
+        let (first, needs_wake) = control.meter.reserve_wake().unwrap();
+        assert!(needs_wake);
+        control.hw.at = Point {
+            hz: ACTIVE.hz,
+            uv: IDLE.uv,
+        };
+        assert_eq!(control.resume_idle_power(), Err(Error::InvalidData));
+        drop(first);
+        let (_retry, needs_wake) = control.meter.reserve_wake().unwrap();
+        assert!(needs_wake, "failed validation must keep the domain gated");
+        let epoch = control.meter.admission_epoch().unwrap();
+        assert!(
+            control.meter.begin(1, epoch).is_err(),
+            "submit admitted at {:?} after failed validation",
+            control.hw.at
+        );
+        assert_eq!(control.resume_idle_power(), Err(Error::InvalidData));
+        assert!(matches!(
+            control.meter.begin(1, epoch),
+            Err(Error::PowerSuspended)
+        ));
+        drop(_retry);
+        control.hw.at = IDLE;
+        let (_retry, needs_wake) = control.meter.reserve_wake().unwrap();
+        assert!(needs_wake);
+        control.resume_idle_power().unwrap();
+        assert!(control.meter.begin(1, epoch).is_ok());
     }
 }

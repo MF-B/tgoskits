@@ -31,6 +31,7 @@
 
 extern crate alloc;
 
+use alloc::vec::Vec;
 use core::ptr::NonNull;
 
 use mbarrier::mb;
@@ -76,6 +77,37 @@ pub struct RockchipPM {
     _board: RkBoard,
     reg: PmuRegs,
     info: RockchipPmuInfo,
+    qos: Vec<(PowerDomain, QosState)>,
+}
+
+const QOS_OFFSETS: [usize; 5] = [0x08, 0x0c, 0x10, 0x14, 0x18];
+
+struct QosState {
+    regs: mmio_api::MmioRaw,
+    saved: [u32; 5],
+}
+
+fn default_qos(board: RkBoard) -> Vec<(PowerDomain, QosState)> {
+    if board != RkBoard::Rk3576 {
+        return Vec::new();
+    }
+    // pm_qos phandles 0x70 and 0x71 on ROCK 4D's RK3576 NPU0/NPU1 domains.
+    [0x27f2_0000usize, 0x27f2_1000usize]
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, address)| {
+            let regs = axklib::mmio::ioremap_raw(mmio_api::MmioAddr::from(address as u64), 0x20)
+                .map_err(|error| log::warn!("RK3576 QoS map {address:#x}: {error:?}"))
+                .ok()?;
+            Some((
+                PowerDomain(index + 2),
+                QosState {
+                    regs,
+                    saved: [0; 5],
+                },
+            ))
+        })
+        .collect()
 }
 
 impl RockchipPM {
@@ -101,6 +133,7 @@ impl RockchipPM {
             _board: board,
             info: RockchipPmuInfo::new(board),
             reg: PmuRegs::new(base),
+            qos: default_qos(board),
         }
     }
 
@@ -137,6 +170,7 @@ impl RockchipPM {
             _board: board,
             info: RockchipPmuInfo::new(board),
             reg: PmuRegs::new(base),
+            qos: default_qos(board),
         }
     }
 
@@ -238,10 +272,51 @@ impl RockchipPM {
             .info
             .domains
             .get(&domain)
+            .cloned()
             .ok_or(PmError::DomainNotFound)?;
+        let delay_us = domain_info.delay_us;
 
         if domain_info.pwr_mask == 0 {
             return Ok(());
+        }
+
+        if power_on && self.is_domain_on(&domain)? {
+            // A previous power-off may have timed out before changing the
+            // power state, leaving request/ack or clock-ungate bits behind.
+            // Normalize them before deciding the domain is already on.
+            let req_offset = (self.info.req_offset + domain_info.req_offset) as usize;
+            let request_pending = domain_info.req_mask != 0
+                && (self.reg.read_u32(req_offset) & domain_info.req_mask as u32) != 0;
+            let clock_mask = domain_info.clk_ungate_mask as u32;
+            let clock_pending = clock_mask != 0
+                && self.info.clk_ungate_offset != 0
+                && (self.reg.read_u32(self.info.clk_ungate_offset as usize) & clock_mask) != 0;
+            if !request_pending && !clock_pending {
+                return Ok(());
+            }
+            self.ungate_domain_clock(&domain_info, true);
+            let result = self.set_idle_request(&domain_info, false);
+            self.ungate_domain_clock(&domain_info, false);
+            result?;
+            return Ok(());
+        }
+        if !power_on && !self.is_domain_on(&domain)? {
+            return Ok(());
+        }
+
+        if !power_on {
+            self.save_qos(domain);
+        }
+        self.ungate_domain_clock(&domain_info, true);
+        if !power_on {
+            if let Err(error) = self.set_idle_request(&domain_info, true) {
+                // ACK/idle timeout happened before the power write. Undo the
+                // partial idle/clock transaction so a later power-on does not
+                // mistake the still-powered domain for a clean state.
+                let _ = self.set_idle_request(&domain_info, false);
+                self.ungate_domain_clock(&domain_info, false);
+                return Err(error);
+            }
         }
 
         // Write power control register
@@ -250,6 +325,110 @@ impl RockchipPM {
         // Wait for power domain status to stabilize
         self.wait_power_domain_stable(&domain, power_on)?;
 
+        if power_on {
+            self.set_idle_request(&domain_info, false)?;
+            if delay_us != 0 {
+                axklib::time::busy_wait(core::time::Duration::from_micros(u64::from(delay_us)));
+            }
+            self.restore_qos(domain);
+        }
+        self.ungate_domain_clock(&domain_info, false);
+
+        Ok(())
+    }
+
+    fn save_qos(&mut self, domain: PowerDomain) {
+        for (record_domain, qos) in &mut self.qos {
+            if *record_domain != domain {
+                continue;
+            }
+            for (index, offset) in QOS_OFFSETS.into_iter().enumerate() {
+                qos.saved[index] = qos.regs.read::<u32>(offset);
+            }
+            log::debug!("saved RK3576 QoS state for domain {domain:?}");
+        }
+    }
+
+    fn restore_qos(&mut self, domain: PowerDomain) {
+        for (record_domain, qos) in &mut self.qos {
+            if *record_domain != domain {
+                continue;
+            }
+            for (index, offset) in QOS_OFFSETS.into_iter().enumerate() {
+                qos.regs.write::<u32>(offset, qos.saved[index]);
+            }
+            mb();
+            log::debug!("restored RK3576 QoS state for domain {domain:?}");
+        }
+    }
+
+    fn ungate_domain_clock(&self, info: &crate::variants::RockchipDomainInfo, ungate: bool) {
+        let mask = info.clk_ungate_mask as u32;
+        if mask == 0 || self.info.clk_ungate_offset == 0 {
+            return;
+        }
+        let value = if ungate {
+            mask | (mask << 16)
+        } else {
+            mask << 16
+        };
+        self.reg
+            .write_u32(self.info.clk_ungate_offset as usize, value);
+    }
+
+    fn set_idle_request(
+        &self,
+        info: &crate::variants::RockchipDomainInfo,
+        idle: bool,
+    ) -> PmResult<()> {
+        if info.req_mask == 0 {
+            return Ok(());
+        }
+        let offset = (self.info.req_offset + info.req_offset) as usize;
+        if info.req_w_mask != 0 {
+            let value = if idle {
+                (info.req_mask as u32) | (info.req_w_mask as u32)
+            } else {
+                info.req_w_mask as u32
+            };
+            self.reg.write_u32(offset, value);
+        } else {
+            let current = self.reg.read_u32(offset);
+            let value = if idle {
+                current | info.req_mask as u32
+            } else {
+                current & !(info.req_mask as u32)
+            };
+            self.reg.write_u32(offset, value);
+        }
+        mb();
+        let mask = info.ack_mask as u32;
+        let target = if idle { mask } else { 0 };
+        let mut acked = false;
+        for _ in 0..10_000 {
+            if self.reg.read_u32(self.info.ack_offset as usize) & mask == target {
+                acked = true;
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        if !acked {
+            return Err(PmError::Timeout);
+        }
+        let idle_mask = info.idle_mask as u32;
+        let mut is_idle = false;
+        for _ in 0..10_000 {
+            let value = self.reg.read_u32(self.info.idle_offset as usize);
+            let fully_idle = value & idle_mask == idle_mask;
+            if fully_idle == idle {
+                is_idle = true;
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        if !is_idle {
+            return Err(PmError::Timeout);
+        }
         Ok(())
     }
 
@@ -380,5 +559,50 @@ impl RockchipPM {
 impl DriverGeneric for RockchipPM {
     fn name(&self) -> &str {
         "Rockchip-PM"
+    }
+}
+
+#[cfg(test)]
+mod review_probe {
+    use super::*;
+
+    fn fake_pm(regs: &mut [u32; 512]) -> RockchipPM {
+        RockchipPM {
+            _board: RkBoard::Rk3576,
+            reg: PmuRegs::new(NonNull::new(regs.as_mut_ptr().cast()).unwrap()),
+            info: RockchipPmuInfo::new(RkBoard::Rk3576),
+            qos: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn review_npu0_ack_timeout_requires_idle_release_on_rollback() {
+        let mut regs = [0u32; 512];
+        regs[0x570 / 4] = 1 << 23; // NPU0 remains powered throughout.
+        let mut pm = fake_pm(&mut regs);
+        let id = PowerDomain(2);
+        assert!(matches!(pm.power_domain_off(id), Err(PmError::Timeout)));
+        if pm.power_domain_on(id).is_ok() {
+            let req = pm.reg.read_u32(0x110);
+            let clk = pm.reg.read_u32(0x140);
+            assert_eq!(
+                (req & 2, clk & 0x1a),
+                (0, 0),
+                "successful rollback left request={req:#x}, ungate={clk:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn review_nputop_requires_the_full_idle_mask() {
+        let mut regs = [0u32; 512];
+        regs[0x120 / 4] = 0x18; // all ACK bits
+        regs[0x128 / 4] = 0x08; // only one idle bit
+        let pm = fake_pm(&mut regs);
+        let top = pm.info.domains.get(&PowerDomain(1)).unwrap();
+        assert!(
+            matches!(pm.set_idle_request(top, true), Err(PmError::Timeout)),
+            "accepted 0x08 of 0x18 as fully idle"
+        );
     }
 }

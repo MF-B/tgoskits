@@ -1,4 +1,4 @@
-use alloc::format;
+use alloc::{format, vec::Vec};
 use core::time::Duration;
 
 use axklib::{mmio::ioremap_raw, time::busy_wait};
@@ -7,8 +7,8 @@ use mmio_api::{MmioAddr, MmioRaw};
 use rdrive::probe::{
     OnProbeError,
     fdt::{
-        ClockLine, Fdt, NodeType, Phandle, child_nodes, clock_lines, clock_lines_from_property,
-        reset_lines,
+        ClockLine, Fdt, NodeType, Phandle, PowerDomainLine, ResetLine, child_nodes, clock_lines,
+        clock_lines_from_property, reset_lines,
     },
 };
 
@@ -26,6 +26,9 @@ pub(super) fn configure_fixed_rate(
     npu: NodeType<'_>,
     clock: &ClockLine,
     boot_rate: u64,
+    clocks: &[ClockLine],
+    domains: &[PowerDomainLine],
+    _resets: &[ResetLine],
 ) -> Result<Option<Power>, OnProbeError> {
     let fdt = rdrive::fdt_ref().ok_or_else(|| OnProbeError::other("ROCK 4D FDT unavailable"))?;
     if !fdt
@@ -40,7 +43,7 @@ pub(super) fn configure_fixed_rate(
              Hz"
         )));
     }
-    let (voltage, power) = match prepare_working_point(fdt, npu, clock) {
+    let (voltage, power) = match prepare_working_point(fdt, npu, clock, clocks, domains, _resets) {
         Ok(voltage) => voltage,
         Err(error) => {
             warn!("ROCK 4D NPU retaining {boot_rate} Hz: {error}");
@@ -73,6 +76,9 @@ fn prepare_working_point(
     fdt: &Fdt,
     npu: NodeType<'_>,
     clock: &ClockLine,
+    clocks: &[ClockLine],
+    domains: &[PowerDomainLine],
+    _resets: &[ResetLine],
 ) -> Result<(u32, Option<Power>), OnProbeError> {
     let table = referenced(fdt, npu, "operating-points-v2")?;
     let spec = otp_cell(fdt, table, "specification_serial_number")?;
@@ -171,6 +177,9 @@ fn prepare_working_point(
                 clock: clock.clone(),
                 i2c,
                 grf,
+                clocks: clocks.to_vec(),
+                domains: domains.to_vec(),
+                gated: false,
             },
             axklib::time::monotonic_nanos,
         ))
@@ -431,6 +440,9 @@ pub(super) struct Board {
     clock: ClockLine,
     i2c: Rk3xI2c,
     grf: MmioRaw,
+    clocks: Vec<ClockLine>,
+    domains: Vec<PowerDomainLine>,
+    gated: bool,
 }
 
 impl Board {
@@ -440,6 +452,46 @@ impl Board {
             .read_regs(ADDRESS, reg, &mut byte)
             .map_err(|_| Error::PowerRead)?;
         Ok(byte[0])
+    }
+
+    /// Recover from a partially completed idle-down. Every return value is
+    /// checked; only a confirmed repower and register restore makes the
+    /// failure safe to retry with the normal DVFS idle state.
+    fn rollback_failed_gate(&mut self) -> bool {
+        let mut restored = true;
+        for clock in &self.clocks {
+            if let Err(error) = clock.enable() {
+                warn!(
+                    "RKNPU idle rollback clock {:?} enable failed: {error:?}",
+                    clock.name()
+                );
+                restored = false;
+            }
+        }
+        for domain in &self.domains {
+            if let Err(error) = domain.power_on() {
+                warn!(
+                    "RKNPU idle rollback domain {:?} on failed: {error:?}",
+                    domain.name()
+                );
+                restored = false;
+            }
+        }
+        if !restored {
+            return false;
+        }
+        let runtime = match super::get_runtime() {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                warn!("RKNPU idle rollback cannot open runtime: {error:?}");
+                return false;
+            }
+        };
+        if let Err(error) = runtime.restore_after_power_gate() {
+            warn!("RKNPU idle rollback register restore failed: {error:?}");
+            return false;
+        }
+        true
     }
 }
 
@@ -479,6 +531,67 @@ impl Hardware for Board {
         self.clock
             .set_rate(u64::from(hz))
             .map_err(|_| Error::InvalidData)
+    }
+
+    fn power_off_idle(&mut self) -> Result<bool, Error> {
+        if self.gated {
+            return Ok(true);
+        }
+        for domain in self.domains.iter().rev() {
+            if let Err(error) = domain.power_off() {
+                warn!(
+                    "RKNPU idle domain {:?} off failed: {error:?}",
+                    domain.name()
+                );
+                return if self.rollback_failed_gate() {
+                    Err(Error::InvalidData)
+                } else {
+                    Err(Error::Quarantined)
+                };
+            }
+        }
+        for clock in self.clocks.iter().rev() {
+            if let Err(error) = clock.disable() {
+                warn!("RKNPU idle clock {:?} off failed: {error:?}", clock.name());
+                return if self.rollback_failed_gate() {
+                    Err(Error::InvalidData)
+                } else {
+                    Err(Error::Quarantined)
+                };
+            }
+        }
+        self.gated = true;
+        info!("rknpu idle power gated: NPU power domains and clocks off");
+        Ok(true)
+    }
+
+    fn power_on_idle(&mut self) -> Result<(), Error> {
+        if !self.gated {
+            return Ok(());
+        }
+        let mut restored = true;
+        for clock in &self.clocks {
+            if let Err(error) = clock.enable() {
+                warn!(
+                    "RKNPU idle clock restore {:?} enable failed: {error:?}",
+                    clock.name()
+                );
+                restored = false;
+            }
+        }
+        for domain in &self.domains {
+            if let Err(error) = domain.power_on() {
+                warn!("RKNPU idle domain {:?} on failed: {error:?}", domain.name());
+                restored = false;
+            }
+        }
+        if !restored {
+            return Err(Error::InvalidData);
+        }
+        super::get_runtime()?.restore_after_power_gate()?;
+        self.gated = false;
+        info!("rknpu idle power restored: NPU power domains and clocks on");
+        Ok(())
     }
 }
 

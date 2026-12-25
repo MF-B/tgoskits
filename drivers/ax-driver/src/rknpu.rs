@@ -498,6 +498,22 @@ impl RknpuRuntime {
             .snapshot(self.device_state() == DeviceState::Quarantined)
     }
 
+    #[cfg(target_arch = "aarch64")]
+    fn restore_after_power_gate(&self) -> Result<(), Error> {
+        if self.rknpu_type != RknpuType::Rk3576 {
+            return Err(Error::NotSupported);
+        }
+        let slot = self.core_slots.first().ok_or(Error::NotFound)?;
+        // SAFETY: the power controller keeps new admissions out while it
+        // restores a gated domain, and no lease exists in the gated state.
+        let core = unsafe { &*slot.core.get() };
+        core.initialize_rk3576();
+        if core.version() != self.hw_version {
+            return Err(Error::InvalidData);
+        }
+        Ok(())
+    }
+
     fn normalize_requested_mask(&self, requested_mask: u32) -> Result<u32, Error> {
         if requested_mask == RKNPU_CORE_AUTO_MASK {
             return Ok(RKNPU_CORE_AUTO_MASK);
@@ -680,6 +696,11 @@ impl RknpuRuntime {
         metrics: &mut Admission,
     ) -> Result<CoreLease<'a>, Error> {
         self.ensure_operational()?;
+        // Keep a wake reservation for the whole admission attempt. The governor
+        // cannot enter the gate while it is held, and dropping it on a failed,
+        // non-blocking or timed-out attempt releases the wake immediately.
+        #[cfg(any(target_arch = "aarch64", test))]
+        let _wake = self.begin_power_wake()?;
         let normalized_req = self.normalize_requested_mask(requested_mask)?;
 
         let (waiter_id, epoch) = {
@@ -752,6 +773,27 @@ impl RknpuRuntime {
         })();
         self.telemetry.record_wait(metrics.wait_ns);
         result
+    }
+
+    #[cfg(any(target_arch = "aarch64", test))]
+    fn begin_power_wake(&self) -> Result<Option<power::WakeReservation>, Error> {
+        let Some(meter) = &self.meter else {
+            return Ok(None);
+        };
+        let (reservation, must_resume) = meter.reserve_wake()?;
+        if must_resume {
+            #[cfg(target_arch = "aarch64")]
+            {
+                let control = rdrive::get_one::<rock4d::Power>().ok_or(Error::NotFound)?;
+                control
+                    .lock()
+                    .map_err(|_| Error::NotFound)?
+                    .resume_idle_power()?;
+            }
+            #[cfg(not(target_arch = "aarch64"))]
+            return Err(Error::NotSupported);
+        }
+        Ok(Some(reservation))
     }
 
     fn start_guard(&self) -> Result<ax_sync::RawSpinLockGuard<'_, CoreSchedulerState>, RknpuError> {
@@ -1025,7 +1067,8 @@ fn prepare_rk3576(
     if rate == 0 {
         return Err(OnProbeError::other("RK3576 NPU clock rate unavailable"));
     }
-    for domain in info.power_domain_lines()? {
+    let domains = info.power_domain_lines()?;
+    for domain in &domains {
         domain.power_on()?;
     }
     let resets = info.reset_lines()?;
@@ -1035,7 +1078,7 @@ fn prepare_rk3576(
     info!("RK3576 NPU startup clock: {rate} Hz ({NPU_CLOCK_NAME})");
     #[cfg(target_arch = "aarch64")]
     {
-        *power = rock4d::configure_fixed_rate(info.node, clock, rate)?;
+        *power = rock4d::configure_fixed_rate(info.node, clock, rate, &clocks, &domains, &resets)?;
     }
     Ok(resets)
 }

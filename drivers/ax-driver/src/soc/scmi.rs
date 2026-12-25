@@ -203,6 +203,18 @@ impl rdif_clk::Interface for ScmiClockProvider {
             })
     }
 
+    fn disable(&mut self, id: rdif_clk::ClockId) -> Result<(), KError> {
+        let clock_id = clock_id(id)?;
+        let agent = self.agent.lock_irqsave();
+        agent
+            .protocol_clk_no_init()
+            .clk_disable(clock_id)
+            .map_err(|error| {
+                warn!("SCMI clock disable failed: clock_id={clock_id:#x}, {error:?}");
+                KError::Io
+            })
+    }
+
     fn get_rate(&self, id: rdif_clk::ClockId) -> Result<u64, KError> {
         let clock_id = clock_id(id)?;
         self.agent

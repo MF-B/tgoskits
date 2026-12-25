@@ -7151,8 +7151,10 @@ dependencies = [
 name = "rockchip-pm"
 version = "0.4.10"
 dependencies = [
+ "axklib",
  "log",
  "mbarrier",
+ "mmio-api",
  "rdif-base",
  "tock-registers 0.10.1",
 ]

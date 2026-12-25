@@ -31,6 +31,14 @@ pub trait Interface: DriverGeneric {
         Ok(())
     }
 
+    /// Disable the clock gate again. Providers that do not support runtime
+    /// gating keep the default and reject the operation explicitly.
+    fn disable(&mut self, _id: ClockId) -> Result<(), KError> {
+        Err(KError::Unknown(
+            "clock disable is not supported by this provider",
+        ))
+    }
+
     fn get_rate(&self, id: ClockId) -> Result<u64, KError>;
 
     fn set_rate(&mut self, id: ClockId, rate: u64) -> Result<(), KError>;
