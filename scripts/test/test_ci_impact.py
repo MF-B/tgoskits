@@ -282,6 +282,19 @@ class CiImpactTests(unittest.TestCase):
         self.assertEqual(impact.changed_packages, ("shared",))
         self.assertEqual(impact.test_suite_paths, (suite.as_posix(),))
 
+    def test_manual_rock_4d_board_smoke_is_not_a_ci_registered_suite(self) -> None:
+        path = Path(
+            "test-suit/starryos/board-rock-4d/regression-smoke/board-rock-4d.toml"
+        )
+        impact = ci_impact.analyze_changed_paths(
+            self.workspace_root,
+            [path],
+            self.metadata_by_arch,
+        )
+        self.assertFalse(impact.full)
+        self.assertEqual(impact.input_selections, ("starry:board:rock-4d",))
+        self.assertEqual(impact.test_suite_paths, ())
+
     def test_os_specific_config_without_arch_hint_selects_all_os_arches(self) -> None:
         impact = ci_impact.analyze_changed_paths(
             self.workspace_root,

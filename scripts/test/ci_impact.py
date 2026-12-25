@@ -44,6 +44,7 @@ ROCK_4D_PROBES = (
     Path("benchmarks/starry/rock-4d-validation"),
     Path("benchmarks/starry/rock-4d-vdpu383"),
     Path("benchmarks/starry/rock-4d-tennis-follow"),
+    Path("test-suit/starryos/board-rock-4d"),
 )
 TEST_SUITE_PATHS = (
     (Path("test-suit/arceos"), "arceos"),

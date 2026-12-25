@@ -54,6 +54,20 @@ class ReadbackTest(unittest.TestCase):
     def test_valid_capture(self):
         self.check()
 
+    def test_measured_window_floor_is_inclusive_at_sixty_seconds(self):
+        self.trace("fixeda", 10, 3588000, 60)
+        self.trace("fixedb", 10, 2002, 60)
+        self.check()
+        path = self.root / "fixeda.log"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        index = max(i for i, line in enumerate(lines) if line.startswith("R "))
+        fields = list(map(int, lines[index].split()[1:]))
+        fields[4] -= 1_000_000
+        lines[index] = "R " + " ".join(map(str, fields))
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "short run fixeda"):
+            self.check()
+
     def test_start_skew_does_not_lower_the_shared_minimum(self):
         for seconds in (60, 61):
             self.trace("fixeda", 10, 3588000, seconds)

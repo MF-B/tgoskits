@@ -5,11 +5,15 @@ import hashlib
 from pathlib import Path
 import re
 import subprocess
+import sys
 from tempfile import TemporaryFile
 
-from compare import read_log, require
+from compare import read_log
 from counters import check_snapshots
 from make_clip import CASES, probe
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "rock-4d-validation"))
+from common_checks import require
 
 
 def reference(directory, expected_input):

@@ -3,7 +3,10 @@ import argparse
 import hashlib
 from pathlib import Path
 import re
+import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from common_checks import ordered_kernel_events
 from verify import HIGH, LOW, ROOT, check, check_model, compare, point, workload
 
 
@@ -18,12 +21,8 @@ def transitions(paths, *, with_placement=False):
                 # Console delivery may interleave adjacent printk records from
                 # different CPUs. Their kernel monotonic timestamp, not UART
                 # arrival order, defines the hardware operation order.
-                stamp = re.match(r"\[\s*(\d+)\.(\d+)\s", line)
-                check(stamp, f"missing kernel timestamp: {line.strip()}")
-                ns = int(stamp.group(1)) * 1_000_000_000
-                ns += int(stamp.group(2).ljust(9, "0")[:9])
-                measured.append((ns, line.strip()))
-        events.extend(line for _, line in sorted(measured, key=lambda item: item[0]))
+                measured.append(line)
+        events.extend(line for _, line in ordered_kernel_events(measured))
     up = ["write rail uv=800000 selector=48", "readback hz=700000000 uv=800000",
           "write clock hz=800000000", "readback hz=800000000 uv=800000"]
     down = ["write clock hz=700000000", "readback hz=700000000 uv=800000",

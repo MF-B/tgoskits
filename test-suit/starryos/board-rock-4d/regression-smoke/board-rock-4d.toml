@@ -1,0 +1,87 @@
+# Short ROCK 4D NPU regression smoke. Long stress and multimedia tests remain
+# separate manual runs. Change smoke_seconds below to configure both phases.
+cmdline = 'root=/dev/mmcblk0p3 rootfstype=ext4 rootwait rw console=ttyS0,1500000n8 earlycon=uart8250,mmio32,0x2ad40000 init=/bin/sh HOME=/root USER=root HOSTNAME=starry -- -c "cd /root; export PS1=$USER@$HOSTNAME:~#; exec /bin/sh -i"'
+board_type = "Rock-4D"
+timeout = 300
+fail_regex = [
+  "(?i)\\bpanic(?:ked)?\\b",
+  "(?i)segmentation fault",
+  "(?i)SIGSEGV",
+  "exit with code: 139",
+  "failed to determine root device",
+  "(?m)^STARRY_ROCK4D_REGRESSION_SMOKE_FAILED\\b",
+]
+
+[[shell_check_steps]]
+shell_prefix = "root@starry:~#"
+shell_cmd = '''
+smoke_seconds=10
+marker=STARRY_ROCK4D_REGRESSION_SMOKE
+root=
+for candidate in "${ROCK4D_VALIDATION_ROOT:-/opt/rock-4d-validation}" /opt/rock-4d-validation /opt/pr36-test; do
+  if [ -x "$candidate/bench" ] && [ -x "$candidate/opp" ] && [ -f "$candidate/mobile.rknn" ]; then
+    root=$candidate
+    break
+  fi
+done
+if [ -z "$root" ]; then
+  echo "$marker summary=missing-assets"
+  echo "${marker}_FAILED missing-assets"
+  exit 1
+fi
+lib=/opt/ros2-loopback/lib
+demo=/opt/rk3576-npu-demo
+export LD_LIBRARY_PATH=$demo:$lib
+launch() {
+  if [ -x "$lib/ld-linux-aarch64.so.1" ]; then
+    "$lib/ld-linux-aarch64.so.1" --library-path "$LD_LIBRARY_PATH" "$@"
+  else
+    "$@"
+  fi
+}
+work=/tmp/rock4d-regression-smoke
+rm -rf "$work"
+mkdir -p "$work"
+cd "$work" || exit 1
+cp -L "$root/mobile.rknn" ./mobile.rknn || exit 1
+ok=1
+launch "$root/bench" A 1 1 smoke-reference - ref >/dev/null 2>&1 || ok=0
+echo "$marker phase=fixed seconds=$smoke_seconds"
+launch "$root/bench" A 1 "$smoke_seconds" smoke-fixed - soak >fixed.log 2>&1
+fixed_rc=$?
+tail -n 3 fixed.log
+fixed_end=$(tail -n 1 fixed.log)
+set -- $fixed_end
+fixed_count=${4:-}
+case "$fixed_end" in "END 0 0 "*) ;; *) ok=0 ;; esac
+[ "$fixed_rc" -eq 0 ] || ok=0
+case "$fixed_count" in ''|*[!0-9]*) ok=0 ;; *) [ "$fixed_count" -gt 0 ] || ok=0 ;; esac
+echo "$marker phase=dynamic seconds=$smoke_seconds"
+launch "$root/opp" start >start.opp 2>&1
+start_rc=$?
+cat start.opp
+[ "$start_rc" -eq 0 ] || ok=0
+sleep 1
+launch "$root/opp" get >before.opp 2>&1 || ok=0
+cat before.opp
+launch "$root/bench" A 1 "$smoke_seconds" smoke-dynamic - soak >dynamic.log 2>&1
+dynamic_rc=$?
+tail -n 3 dynamic.log
+dynamic_end=$(tail -n 1 dynamic.log)
+set -- $dynamic_end
+dynamic_count=${4:-}
+case "$dynamic_end" in "END 0 0 "*) ;; *) ok=0 ;; esac
+[ "$dynamic_rc" -eq 0 ] || ok=0
+case "$dynamic_count" in ''|*[!0-9]*) ok=0 ;; *) [ "$dynamic_count" -gt 0 ] || ok=0 ;; esac
+sleep 1
+launch "$root/opp" get >after.opp 2>&1 || ok=0
+cat after.opp
+echo "$marker summary=seconds:$smoke_seconds,fixed_rc:$fixed_rc,fixed_count:$fixed_count,dynamic_rc:$dynamic_rc,dynamic_count:$dynamic_count,ok:$ok"
+if [ "$ok" -eq 1 ]; then
+  echo "${marker}_OK seconds=$smoke_seconds fixed_count=$fixed_count dynamic_count=$dynamic_count"
+else
+  echo "${marker}_FAILED"
+  exit 1
+fi
+'''
+success_regex = ['(?m)^STARRY_ROCK4D_REGRESSION_SMOKE_OK seconds=[1-9][0-9]* fixed_count=[1-9][0-9]* dynamic_count=[1-9][0-9]*\s*$']

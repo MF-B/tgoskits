@@ -2,11 +2,12 @@
 import argparse
 import csv
 from pathlib import Path
+import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from common_checks import require, window_ns
 
-def check(condition, reason):
-    if not condition:
-        raise ValueError(reason)
+check = require
 
 
 def overlap(a, b):
@@ -89,8 +90,7 @@ def inspect(root, tag, model, mask, target, mode="run", reference=None):
           f"{tag} memory sample bounds")
     check(all(rss > 0 and avail >= 0 for _, rss, avail in memory), f"{tag} memory")
     if mode == "soak":
-        check(memory[-1][0] - memory[0][0] >= target * 10**9,
-              f"{tag} short soak")
+        window_ns(memory[0][0], memory[-1][0], target * 10**9, f"{tag} short soak")
         check(all(0 <= b[0] - a[0] <= 20 * 10**9 for a, b in zip(memory, memory[1:])),
               f"{tag} memory sample gap over 20 seconds")
     else:

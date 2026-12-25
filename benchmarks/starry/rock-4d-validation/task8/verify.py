@@ -3,8 +3,11 @@ import argparse
 import hashlib
 from pathlib import Path
 import re
+import sys
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT.parent))
+from common_checks import require, shared_window_ns, window_ns
 
 
 def read(path):
@@ -12,8 +15,7 @@ def read(path):
 
 
 def check(condition, name):
-    if not condition:
-        raise ValueError(name)
+    return require(condition, name)
 
 
 def frames(tag, n):
@@ -110,14 +112,17 @@ def compare(root):
             warmups.append(warmup)
             starts.append(rows[0][1])
             stops.append(rows[-1][4])
-            duration = stops[-1] - starts[-1]
+            duration = window_ns(starts[-1], stops[-1], 60 * 10**9, f"short run {tag}")
             samples = [int(line.split()[1]) for line in lines if line.startswith("MEM ")]
-            check(duration >= 60 * 10**9, f"short run {tag}")
             check(samples and samples[-1] >= stops[-1], f"missing final memory sample {tag}")
             p95 = sorted(r[4] - r[1] for r in rows)[(95 * n - 1) // 100]
-            print(f"{tag} matched={n}/{n} fps={n * 1e9 / duration:.3f} p95_ms={p95 / 1e6:.3f}")
+            print(f"{tag} window_ns=[{starts[-1]},{stops[-1]}] matched={n}/{n} "
+                  f"fps={n * 1e9 / duration:.3f} p95_ms={p95 / 1e6:.3f}")
 
-        check(min(stops) - max(starts) >= 60 * 10**9, f"short shared window {phase}")
+        shared = shared_window_ns(starts, stops)
+        check(shared >= 60 * 10**9, f"short shared window {phase}")
+        print(f"{phase} common_window_ns=[{max(starts)},{min(stops)}] "
+              f"common_duration_ns={shared} min_required_ns={60 * 10**9}")
         idle = LOW if phase == "dynamic" else HIGH
         before = point(root, f"{phase}-before", idle)
         check(last < before <= min(warmups), f"invalid initial sample {phase}")
