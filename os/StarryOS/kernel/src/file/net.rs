@@ -802,6 +802,21 @@ impl Deref for Socket {
 }
 
 impl FileLike for Socket {
+    fn release_on_close(self: Arc<Self>) {
+        // Concurrent closes transfer ownership once. An in-flight I/O
+        // reference keeps the socket alive for asynchronous teardown.
+        let Some(mut socket) = Arc::into_inner(self) else {
+            return;
+        };
+        if let SocketInner::Tcp(tcp) = &mut socket.inner
+            && let Some((timeout, wait)) = tcp.start_linger()
+        {
+            // A signal or timeout ends only the wait. Drop hands remaining
+            // FIN/ACK processing to the protocol executor.
+            let _ = block_on_user_timeout(&current_user_task(), Some(timeout), wait);
+        }
+    }
+
     fn validate_write_access(&self) -> StarryResult {
         Ok(())
     }
