@@ -14,15 +14,18 @@ python3 -B board_regression.py seal task8/trial-01/eight --suite task8 \
   --environment board="ROCK 4D" --environment kernel=<版本> \
   --command "<完整复跑命令>" --started-utc <开始时间> --finished-utc <结束时间> \
   --result PASS --dtb <dtb路径> --loader <加载器路径> --model <模型路径> \
-  --input <输入文件路径>
+  --input <输入文件路径> --run-record task8/trial-01/eight/run-record.json
 python3 -B board_regression.py verify task8/trial-01/eight
 python3 -B board_regression.py check-task8 task8/trial-01/eight \
   --placement task8/trial-01/eight/placement --console console.txt
 ```
 
 `seal` 把 root 下每个普通文件（除 manifest 自身）的路径、大小和 SHA-256
-写入 `manifest.json`，并在 `run` 中记录环境、命令、UTC 起止时间、结果以及
-镜像、DTB、加载器、模型和输入的 SHA-256/大小。`--environment`、`--command`
+写入 `manifest.json`（schema v2），并在 `run` 中记录环境、命令、UTC 起止时间、
+结果、镜像/DTB/加载器/模型/输入的 SHA-256/大小，以及 `boot_marker` 和 `stages`
+记录。阶段记录由 `task8/make_run_record.py` 在原始 console 采集后生成，包含阶段
+退出码、结束标记、转换数与内核时间范围；`seal --run-record` 把它纳入 manifest。
+`--environment`、`--command`
 和摘要路径都可重复。`--console` 是 root 内相对路径，用于标记该次运行的串口
 原始日志；`verify` 会拒绝缺失、修改、多出的文件、run 字段缺失或非法记录、
 符号链接。manifest 不包含自身哈希，请把 manifest 与日志一起保存或单独发布
@@ -35,7 +38,11 @@ manifest 的 SHA-256。
 目录中每个文件都已被清单封存，不能拿工作目录里的另一轮日志/参考输入。
 
 `check-task8` 先执行 `verify`，再调用现有 `task8/check_board.py` 做逐帧、
-窗口、读回、掩码、转换时序等断言。task7/task9 同样可接入，套件名分别为
+窗口、读回、掩码、转换时序等断言。task8 的验收还要求完整成功记录（`result=PASS`，
+环境、命令及 DTB/加载器/模型/输入摘要齐全，三个阶段退出码为0），并核对唯一 boot
+标记、阶段时间范围、全 console 的全局内核时间排序、参考日志 END 状态和
+`inputs.sha256` 中所有封存输入摘要。缺项、失败或 `not-evaluated` 的 manifest
+可以封存作诊断，但不能通过 `check-task8`。task7/task9 同样可接入，套件名分别为
 `task7`、`task9`：
 
 ```sh
@@ -61,8 +68,13 @@ task8 的 60 秒下限及全部原有阈值不变。
 
 ```sh
 python3 -B -m unittest -v test_board_regression
-(cd task8 && python3 -B -m unittest -v test_compare)
+(cd task8 && python3 -B -m unittest -v test_compare test_evidence)
+(cd task7 && python3 -B -m unittest -v test_hardware test_windows)
+python3 -B -m unittest -v test_smoke
 ```
 
 `test_board_regression.py` 覆盖正常封存/校验，以及改文件、缺文件、额外文件、
-符号链接、路径穿越、非法提交/镜像元数据等反例。无需板卡或第三方 Python 包。
+符号链接、路径穿越、非法提交/镜像元数据、缺项/失败记录等反例。
+`task8/test_evidence.py` 覆盖跨文件换时间戳、混入另一启动阶段、结束标记/RUN记录；
+`task7/test_windows.py` 覆盖实测帧窗口和交集下限；`test_smoke.py` 用假的
+`bench`/`opp` 验证空闲档读回卡在 800 MHz/800 mV 时不能输出成功。无需板卡。

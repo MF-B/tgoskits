@@ -1,144 +1,19 @@
-diff --git a/drivers/npu/rockchip-npu/src/ioctrl.rs b/drivers/npu/rockchip-npu/src/ioctrl.rs
---- a/drivers/npu/rockchip-npu/src/ioctrl.rs
-+++ b/drivers/npu/rockchip-npu/src/ioctrl.rs
-@@ -404,7 +404,22 @@
-     args: &mut RknpuSubmit,
-     tasks: &mut [RknpuTask],
-     clock: &mut impl FnMut() -> u64,
-+    (on_wait, gate): (&mut impl FnMut(u64), impl FnMut() -> Result<G, RknpuError>),
-+) -> Result<(), RknpuError> {
-+    submit_with_observation(data, core_mask, cores, args, tasks, clock, (on_wait, gate), (|| 0, &mut [0; 4]))
-+}
-+
-+/// Test image only. Observe existing launch and completion checks without
-+/// adding register reads. Retain one interval only for a single chunk.
-+pub fn submit_with_observation<G>(
-+    data: &RknpuData,
-+    core_mask: u32,
-+    cores: &mut [(usize, &mut RknpuCore)],
-+    args: &mut RknpuSubmit,
-+    tasks: &mut [RknpuTask],
-+    clock: &mut impl FnMut() -> u64,
-     (on_wait, mut gate): (&mut impl FnMut(u64), impl FnMut() -> Result<G, RknpuError>),
-+    (stamp, trace): (fn() -> u64, &mut [u64; 4]),
- ) -> Result<(), RknpuError> {
-     if args.flags & RKNPU_JOB_NONBLOCK != 0 {
-         debug!("Nonblock task");
-@@ -518,13 +533,15 @@
-             on_wait,
-         )?;
-         submit_next_chunk_on_core(cores[state.slot_pos].1, data, state, args, tasks, &mut gate)?;
-+        trace[0] = stamp();
-     }
-
-     let mut wait_count: u64 = 0;
-     let result = poll_until_ready_with(deadline, clock, on_wait, || {
-         let mut progressed = false;
-         for state in states.iter_mut().filter(|state| state.inflight) {
--            progressed |= poll_core_completion_on_core(
-+            let before_status = stamp();
-+            let completed = poll_core_completion_on_core(
-                 cores[state.slot_pos].1,
-                 data,
-                 state,
-@@ -532,6 +549,13 @@
-                 tasks,
-                 &mut gate,
-             )?;
-+            if completed {
-+                trace[2] = stamp();
-+                trace[3] += 1;
-+            } else {
-+                trace[1] = before_status;
-+            }
-+            progressed |= completed;
-         }
-         if progressed {
-             wait_count = 0;
-diff --git a/drivers/npu/rockchip-npu/src/gem.rs b/drivers/npu/rockchip-npu/src/gem.rs
---- a/drivers/npu/rockchip-npu/src/gem.rs
-+++ b/drivers/npu/rockchip-npu/src/gem.rs
-@@ -124,11 +124,31 @@
-     }
- }
-
-+struct ReleaseTrace {
-+    emit: fn(u64, u32, usize),
-+    handle: u32,
-+    bytes: usize,
-+}
-+
-+impl Drop for ReleaseTrace {
-+    fn drop(&mut self) {
-+        (self.emit)(5, self.handle, self.bytes);
-+    }
-+}
-+
-+impl Drop for OwnedGem {
-+    fn drop(&mut self) {
-+        (self.release.emit)(4, self.release.handle, self.release.bytes);
-+    }
-+}
-+
- struct OwnedGem {
-     // Declaration order matters: release the DMA allocation before making its
-     // quota available again. Mappings and PRIME exports retain this entire
-     // object, so removing a handle cannot hide still-pinned DMA memory.
-     data: ContiguousArray<u8>,
-+    // Rust drops fields in declaration order. Record after DMA drop returns.
-+    release: ReleaseTrace,
-     _owner_charge: GemCharge,
-     _device_charge: GemCharge,
- }
-@@ -164,6 +184,7 @@
- }
-
- pub struct GemPool {
-+    trace: fn(u64, u32, usize),
-     dma: DeviceDma,
-     pool: BTreeMap<u32, GemBuffer>,
-     handle_counter: u32,
-@@ -171,8 +192,19 @@
- }
-
- impl GemPool {
-+    /// Test image only. Owned DMA bytes charged at this instant.
-+    pub fn trace_bytes(&self) -> usize {
-+        self.usage.bytes.load(Ordering::Relaxed)
-+    }
-+
-+    /// Register a nonblocking test observer before publishing the pool.
-+    pub fn set_trace(&mut self, trace: fn(u64, u32, usize)) {
-+        self.trace = trace;
-+    }
-+
-     pub fn new(dma: DeviceDma) -> Self {
-         GemPool {
-+            trace: |_, _, _| {},
-             dma,
-             pool: BTreeMap::new(),
-             handle_counter: 1,
-@@ -232,6 +264,7 @@
-             GemBuffer::Owned {
-                 data: Arc::new(OwnedGem {
-                     data,
-+                    release: ReleaseTrace { emit: self.trace, handle, bytes: allocation_size },
-                     _owner_charge: owner_charge,
-                     _device_charge: device_charge,
-                 }),
 diff --git a/drivers/ax-driver/src/rknpu.rs b/drivers/ax-driver/src/rknpu.rs
+index 7be9d474..a28f628e 100644
 --- a/drivers/ax-driver/src/rknpu.rs
 +++ b/drivers/ax-driver/src/rknpu.rs
-@@ -24,7 +24,7 @@
+@@ -24,8 +24,8 @@ pub use rockchip_npu::{
  };
  use rockchip_npu::{
      GemPool, Rknpu, RknpuConfig, RknpuData, RknpuError, RknpuType, core_mask_for_index,
 -    ioctrl::submit_with_gate, normalize_core_mask_with_busy, registers::RknpuCore, run_action,
-+    ioctrl::submit_with_observation, normalize_core_mask_with_busy, registers::RknpuCore, run_action,
-     supported_core_count,
+-    supported_core_count,
++    ioctrl::submit_with_observation, normalize_core_mask_with_busy, registers::RknpuCore,
++    run_action, supported_core_count,
  };
 
-@@ -244,6 +244,8 @@
+ use crate::mmio::iomap;
+@@ -323,6 +323,8 @@ impl CoreSchedulerState {
  /// Admission metrics for one synchronous submit, including queued timeouts.
  #[derive(Default, Debug)]
  pub struct Admission {
@@ -147,32 +22,46 @@ diff --git a/drivers/ax-driver/src/rknpu.rs b/drivers/ax-driver/src/rknpu.rs
      pub queued: bool,
      pub wait_ns: u64,
      pub queue_timeout: bool,
-@@ -352,7 +354,10 @@
+@@ -438,7 +440,17 @@ impl RknpuRuntime {
      fn from_rknpu(npu: Rknpu, resets: Vec<Box<dyn ResetControl>>) -> Result<Self, Error> {
          let hw_version = npu.get_hw_version();
          let user_submit_supported = npu.user_submit_supported();
 -        let parts = npu.into_parts();
 +        let mut parts = npu.into_parts();
 +        parts.gem.set_trace(|kind, handle, bytes| {
-+            trace_record([kind, axklib::time::monotonic_nanos(), handle as u64, bytes as u64, 0, 0]);
++            trace_record([
++                kind,
++                axklib::time::monotonic_nanos(),
++                handle as u64,
++                bytes as u64,
++                0,
++                0,
++            ]);
 +        });
          let core_count = parts.cores.len();
          let required_cores = supported_core_count(parts.data.core_mask);
          if core_count < required_cores {
-@@ -649,7 +654,11 @@
+@@ -804,7 +816,18 @@ impl RknpuRuntime {
 
      fn destroy_gem(&self, handle: u32) -> Result<(), Error> {
          let mut gem = self.gem.lock();
 -        cleanup_gem_if_safe(self.device_state(), || gem.destroy(handle))
 +        let result = cleanup_gem_if_safe(self.device_state(), || gem.destroy(handle));
 +        if result == Err(Error::Quarantined) {
-+            trace_record([6, axklib::time::monotonic_nanos(), handle as u64, gem.trace_bytes() as u64, 0, 0]);
++            trace_record([
++                6,
++                axklib::time::monotonic_nanos(),
++                handle as u64,
++                gem.trace_bytes() as u64,
++                0,
++                0,
++            ]);
 +        }
 +        result
      }
 
      fn submit_with_clock(
-@@ -704,7 +713,8 @@
+@@ -859,7 +882,8 @@ impl RknpuRuntime {
              }
          };
 
@@ -182,19 +71,18 @@ diff --git a/drivers/ax-driver/src/rknpu.rs b/drivers/ax-driver/src/rknpu.rs
              &self.data,
              acquired_mask,
              &mut core_refs,
-@@ -712,6 +722,7 @@
+@@ -867,6 +891,7 @@ impl RknpuRuntime {
              tasks,
              &mut clock_fn,
              (&mut wait_hook, || self.start_guard()),
 +            (axklib::time::monotonic_nanos, &mut metrics.trace),
          ) {
-             Ok(()) => Ok(()),
-             Err(RknpuError::DeviceNotReady) => Err(Error::Quarantined),
-@@ -1887,3 +1898,47 @@
-         }
+             Ok(()) => {
+                 self.telemetry.record_completion(acquired_mask);
+@@ -889,6 +914,50 @@ impl RknpuRuntime {
      }
  }
-+
+
 +// Test image only. No printing, allocation, or user copies inside the trace
 +// lock. Overflow invalidates the capture instead of overwriting old records.
 +const TRACE_LIMIT: usize = 24576;
@@ -238,10 +126,164 @@ diff --git a/drivers/ax-driver/src/rknpu.rs b/drivers/ax-driver/src/rknpu.rs
 +        _ => None,
 +    }
 +}
++
+ fn cleanup_gem_if_safe<T>(state: DeviceState, cleanup: impl FnOnce() -> T) -> Result<T, Error> {
+     state.ensure_operational()?;
+     Ok(cleanup())
+diff --git a/drivers/npu/rockchip-npu/src/gem.rs b/drivers/npu/rockchip-npu/src/gem.rs
+index b95cd9b0..6c511c17 100644
+--- a/drivers/npu/rockchip-npu/src/gem.rs
++++ b/drivers/npu/rockchip-npu/src/gem.rs
+@@ -124,11 +124,31 @@ impl Drop for GemCharge {
+     }
+ }
+
++struct ReleaseTrace {
++    emit: fn(u64, u32, usize),
++    handle: u32,
++    bytes: usize,
++}
++
++impl Drop for ReleaseTrace {
++    fn drop(&mut self) {
++        (self.emit)(5, self.handle, self.bytes);
++    }
++}
++
++impl Drop for OwnedGem {
++    fn drop(&mut self) {
++        (self.release.emit)(4, self.release.handle, self.release.bytes);
++    }
++}
++
+ struct OwnedGem {
+     // Declaration order matters: release the DMA allocation before making its
+     // quota available again. Mappings and PRIME exports retain this entire
+     // object, so removing a handle cannot hide still-pinned DMA memory.
+     data: ContiguousArray<u8>,
++    // Rust drops fields in declaration order. Record after DMA drop returns.
++    release: ReleaseTrace,
+     _owner_charge: GemCharge,
+     _device_charge: GemCharge,
+ }
+@@ -164,6 +184,7 @@ enum GemBuffer {
+ }
+
+ pub struct GemPool {
++    trace: fn(u64, u32, usize),
+     dma: DeviceDma,
+     pool: BTreeMap<u32, GemBuffer>,
+     handle_counter: u32,
+@@ -171,8 +192,19 @@ pub struct GemPool {
+ }
+
+ impl GemPool {
++    /// Test image only. Owned DMA bytes charged at this instant.
++    pub fn trace_bytes(&self) -> usize {
++        self.usage.bytes.load(Ordering::Relaxed)
++    }
++
++    /// Register a nonblocking test observer before publishing the pool.
++    pub fn set_trace(&mut self, trace: fn(u64, u32, usize)) {
++        self.trace = trace;
++    }
++
+     pub fn new(dma: DeviceDma) -> Self {
+         GemPool {
++            trace: |_, _, _| {},
+             dma,
+             pool: BTreeMap::new(),
+             handle_counter: 1,
+@@ -232,6 +264,11 @@ impl GemPool {
+             GemBuffer::Owned {
+                 data: Arc::new(OwnedGem {
+                     data,
++                    release: ReleaseTrace {
++                        emit: self.trace,
++                        handle,
++                        bytes: allocation_size,
++                    },
+                     _owner_charge: owner_charge,
+                     _device_charge: device_charge,
+                 }),
+diff --git a/drivers/npu/rockchip-npu/src/ioctrl.rs b/drivers/npu/rockchip-npu/src/ioctrl.rs
+index be8a585a..b1517c05 100644
+--- a/drivers/npu/rockchip-npu/src/ioctrl.rs
++++ b/drivers/npu/rockchip-npu/src/ioctrl.rs
+@@ -398,6 +398,29 @@ pub fn submit_on_cores(
+ /// As in `submit_on_cores`, with a short-lived admission guard for each MMIO
+ /// launch. The guard is never held while polling, yielding or recovering.
+ pub fn submit_with_gate<G>(
++    data: &RknpuData,
++    core_mask: u32,
++    cores: &mut [(usize, &mut RknpuCore)],
++    args: &mut RknpuSubmit,
++    tasks: &mut [RknpuTask],
++    clock: &mut impl FnMut() -> u64,
++    (on_wait, gate): (&mut impl FnMut(u64), impl FnMut() -> Result<G, RknpuError>),
++) -> Result<(), RknpuError> {
++    submit_with_observation(
++        data,
++        core_mask,
++        cores,
++        args,
++        tasks,
++        clock,
++        (on_wait, gate),
++        (|| 0, &mut [0; 4]),
++    )
++}
++
++/// Test image only. Observe existing launch and completion checks without
++/// adding register reads. Retain one interval only for a single chunk.
++pub fn submit_with_observation<G>(
+     data: &RknpuData,
+     core_mask: u32,
+     cores: &mut [(usize, &mut RknpuCore)],
+@@ -405,6 +428,7 @@ pub fn submit_with_gate<G>(
+     tasks: &mut [RknpuTask],
+     clock: &mut impl FnMut() -> u64,
+     (on_wait, mut gate): (&mut impl FnMut(u64), impl FnMut() -> Result<G, RknpuError>),
++    (stamp, trace): (fn() -> u64, &mut [u64; 4]),
+ ) -> Result<(), RknpuError> {
+     if args.flags & RKNPU_JOB_NONBLOCK != 0 {
+         debug!("Nonblock task");
+@@ -518,13 +542,15 @@ pub fn submit_with_gate<G>(
+             on_wait,
+         )?;
+         submit_next_chunk_on_core(cores[state.slot_pos].1, data, state, args, tasks, &mut gate)?;
++        trace[0] = stamp();
+     }
+
+     let mut wait_count: u64 = 0;
+     let result = poll_until_ready_with(deadline, clock, on_wait, || {
+         let mut progressed = false;
+         for state in states.iter_mut().filter(|state| state.inflight) {
+-            progressed |= poll_core_completion_on_core(
++            let before_status = stamp();
++            let completed = poll_core_completion_on_core(
+                 cores[state.slot_pos].1,
+                 data,
+                 state,
+@@ -532,6 +558,13 @@ pub fn submit_with_gate<G>(
+                 tasks,
+                 &mut gate,
+             )?;
++            if completed {
++                trace[2] = stamp();
++                trace[3] += 1;
++            } else {
++                trace[1] = before_status;
++            }
++            progressed |= completed;
+         }
+         if progressed {
+             wait_count = 0;
 diff --git a/os/StarryOS/kernel/src/pseudofs/dev/card1.rs b/os/StarryOS/kernel/src/pseudofs/dev/card1.rs
+index 6247a37b..a5c213cb 100644
 --- a/os/StarryOS/kernel/src/pseudofs/dev/card1.rs
 +++ b/os/StarryOS/kernel/src/pseudofs/dev/card1.rs
-@@ -592,6 +592,10 @@
+@@ -695,6 +695,10 @@ impl Card1File {
                  &mut admission,
              )
          };
@@ -252,10 +294,10 @@ diff --git a/os/StarryOS/kernel/src/pseudofs/dev/card1.rs b/os/StarryOS/kernel/s
          if (admission.queue_timeout || admission.fault)
              && ACTIVE_MONITORS.load(core::sync::atomic::Ordering::Acquire) != 0
          {
-@@ -682,6 +686,16 @@
-             return Err(StarryError::BadAddress);
-         }
-         let _operation = self.operation.lock();
+@@ -742,6 +746,16 @@ impl Card1File {
+     }
+
+     fn ioctl_locked(&self, current: &UserTaskRef, cmd: u32, arg: usize) -> StarryResult<usize> {
 +        if cmd == 0xc030_4e72 {
 +            if !current.as_thread().cred().has_cap_sys_rawio() {
 +                return Err(VfsError::OperationNotPermitted.into());
@@ -269,7 +311,7 @@ diff --git a/os/StarryOS/kernel/src/pseudofs/dev/card1.rs b/os/StarryOS/kernel/s
          if cmd == READ_NPU_STATS {
              if !current.as_thread().cred().has_cap_sys_rawio() {
                  return Err(VfsError::OperationNotPermitted.into());
-@@ -831,6 +845,9 @@
+@@ -942,6 +956,9 @@ impl Card1File {
                  )
                  .map_err(map_rknpu_err)?;
                  let global_handle = mem_create_args.handle;
@@ -279,7 +321,7 @@ diff --git a/os/StarryOS/kernel/src/pseudofs/dev/card1.rs b/os/StarryOS/kernel/s
                  let local_handle = match self.add_handle(global_handle) {
                      Ok(handle) => handle,
                      Err(error) => {
-@@ -1022,6 +1039,9 @@
+@@ -1143,6 +1160,9 @@ impl Drop for Card1File {
              ACTIVE_MONITORS.fetch_sub(1, core::sync::atomic::Ordering::Release);
          }
          let handles = core::mem::take(&mut *self.handles.lock());
@@ -289,7 +331,7 @@ diff --git a/os/StarryOS/kernel/src/pseudofs/dev/card1.rs b/os/StarryOS/kernel/s
          destroy_batch(handles.into_values(), destroy_observed, defer_gem_destroy);
      }
  }
-@@ -1068,6 +1088,8 @@
+@@ -1189,6 +1209,8 @@ fn destroy_batch(
  }
 
  fn retry_deferred_gem_destroys() {

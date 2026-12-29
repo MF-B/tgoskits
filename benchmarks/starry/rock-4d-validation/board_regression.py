@@ -16,7 +16,7 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parent
-SCHEMA = "rock4d-regression-v1"
+SCHEMA = "rock4d-regression-v2"
 HEX40 = re.compile(r"[0-9a-f]{40}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 
@@ -77,7 +77,7 @@ def _input_digest(path):
 
 def seal(root, *, suite, commit, image, console_logs=(), ignore=(), environment=None,
          commands=None, started_utc=None, finished_utc=None, result=None, dtb=(),
-         loader=(), model=(), inputs=()):
+         loader=(), model=(), inputs=(), boot_marker="", stages=()):
     root = Path(root).resolve()
     require(root.is_dir(), "trial directory does not exist")
     require(bool(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", suite)), "invalid suite name")
@@ -106,6 +106,8 @@ def seal(root, *, suite, commit, image, console_logs=(), ignore=(), environment=
         "loaders": [_input_digest(path) for path in loader],
         "models": [_input_digest(path) for path in model],
         "inputs": [_input_digest(path) for path in inputs],
+        "boot_marker": boot_marker,
+        "stages": list(stages or []),
     }
     return {
         "schema": SCHEMA,
@@ -149,7 +151,7 @@ def verify(root, manifest_path=None):
     run = manifest["run"]
     require(isinstance(run, dict) and set(run) == {
         "environment", "commands", "started_utc", "finished_utc", "result", "image",
-        "dtb", "loaders", "models", "inputs",
+        "dtb", "loaders", "models", "inputs", "boot_marker", "stages",
     }, "invalid run metadata")
     require(isinstance(run["environment"], dict), "invalid run environment")
     require(isinstance(run["commands"], list) and all(isinstance(x, str) for x in run["commands"]),
@@ -175,6 +177,24 @@ def verify(root, manifest_path=None):
             require(isinstance(record["size"], int) and record["size"] >= 0, f"invalid {kind} size")
             require(isinstance(record["sha256"], str) and HEX64.fullmatch(record["sha256"]),
                     f"invalid {kind} hash")
+    require(isinstance(run["boot_marker"], str), "invalid boot marker")
+    require(isinstance(run["stages"], list), "invalid stage records")
+    seen_names = set()
+    for stage in run["stages"]:
+        require(isinstance(stage, dict) and set(stage) == {
+            "name", "exit_code", "done_marker", "kernel_start_ns",
+            "kernel_end_ns", "transition_count",
+        }, "invalid stage record")
+        require(isinstance(stage["name"], str) and stage["name"] and stage["name"] not in seen_names,
+                "invalid or duplicate stage name")
+        seen_names.add(stage["name"])
+        require(isinstance(stage["exit_code"], int), "invalid stage exit code")
+        require(isinstance(stage["done_marker"], str) and stage["done_marker"], "invalid stage marker")
+        for key in ("kernel_start_ns", "kernel_end_ns"):
+            require(isinstance(stage[key], int) and stage[key] >= 0, f"invalid stage {key}")
+        require(stage["kernel_start_ns"] <= stage["kernel_end_ns"], "reversed stage time range")
+        require(isinstance(stage["transition_count"], int) and stage["transition_count"] > 0,
+                "invalid stage transition count")
     require(isinstance(manifest["console_logs"], list), "invalid console list")
     for name in manifest["console_logs"]:
         require(isinstance(name, str), "console name must be a string")
@@ -248,6 +268,24 @@ def check_task8(args):
     root = Path(args.root).resolve()
     manifest = verify(root, args.manifest)
     require(manifest["suite"] == "task8", "manifest is not for task8")
+    manifest_path = Path(args.manifest).resolve() if args.manifest else root / "manifest.json"
+    run = manifest["run"]
+    require(run["result"] == "PASS", f"task8 run result is {run['result']!r}, not PASS")
+    require(bool(run["environment"]), "missing run environment")
+    require(bool(run["commands"]), "missing run commands")
+    for kind in ("dtb", "loaders", "models", "inputs"):
+        require(bool(run[kind]), f"missing run {kind} digests")
+    require(bool(run["boot_marker"]), "missing run boot marker")
+    require(bool(run["stages"]), "missing run stages")
+    require([stage["name"] for stage in run["stages"]] == ["compare", "cycle", "placement"],
+            "task8 PASS requires compare, cycle and placement stages")
+    for stage in run["stages"]:
+        require(stage["exit_code"] == 0, f"task8 stage {stage['name']} failed with {stage['exit_code']}")
+        require(stage["done_marker"] == f"PR65_{stage['name'].upper()}_RC={stage['exit_code']}",
+                f"invalid task8 stage marker for {stage['name']}")
+    require(sum(stage["transition_count"] for stage in run["stages"]) == 15,
+            "task8 PASS requires 15 recorded transitions")
+    require(args.placement is not None, "task8 PASS requires --placement")
     command = [sys.executable, "-B", str(ROOT / "task8" / "check_board.py"), str(root)]
     for flag, value, directory in (("--repeat", args.repeat, True),
                                    ("--placement", args.placement, True)):
@@ -256,6 +294,7 @@ def check_task8(args):
             command.extend([flag, str(path)])
     command.append("--console")
     command.extend(_sealed_console_paths(root, manifest, args.console))
+    command.extend(["--manifest", str(manifest_path)])
     return subprocess.call(command)
 
 
@@ -304,6 +343,7 @@ def parser():
     seal_parser.add_argument("--loader", action="append", default=[], type=Path)
     seal_parser.add_argument("--model", action="append", default=[], type=Path)
     seal_parser.add_argument("--input", action="append", default=[], type=Path)
+    seal_parser.add_argument("--run-record", type=Path)
     seal_parser.add_argument("--output", type=Path)
     verify_parser = commands.add_parser("verify", help="verify every sealed file")
     verify_parser.add_argument("root", type=Path)
@@ -336,6 +376,17 @@ if __name__ == "__main__":
                 key, separator, value = entry.partition("=")
                 require(bool(separator and key), f"invalid environment entry: {entry}")
                 environment[key] = value
+            boot_marker = ""
+            stages = []
+            if arguments.run_record:
+                try:
+                    record = json.loads(arguments.run_record.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as error:
+                    raise ManifestError(f"invalid run record: {error}") from error
+                require(isinstance(record, dict) and set(record) == {"boot_marker", "stages"},
+                        "invalid run record fields")
+                boot_marker = record["boot_marker"]
+                stages = record["stages"]
             manifest = write_seal(arguments.root, target, suite=arguments.suite,
                                   commit=arguments.commit, image=arguments.image,
                                   console_logs=arguments.console, environment=environment,
@@ -344,7 +395,8 @@ if __name__ == "__main__":
                                   finished_utc=arguments.finished_utc,
                                   result=arguments.result, dtb=arguments.dtb,
                                   loader=arguments.loader, model=arguments.model,
-                                  inputs=arguments.input)
+                                  inputs=arguments.input, boot_marker=boot_marker,
+                                  stages=stages)
             print(f"PASS sealed {len(manifest['artifacts'])} artifacts -> {target}")
         elif arguments.command == "verify":
             manifest = verify(arguments.root, arguments.manifest)

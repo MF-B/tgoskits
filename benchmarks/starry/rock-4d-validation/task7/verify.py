@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from common_checks import require, window_ns
+from common_checks import require, shared_window_ns, window_ns
 
 check = require
 
@@ -69,8 +69,15 @@ def inspect(root, tag, model, mask, target, mode="run", reference=None):
                 submitted += jobs
                 hw_us += us
 
-    check(meta and meta[0] == tag and meta[2:] == [model, str(mask), str(target), mode],
-          f"{tag} metadata")
+    check(meta and len(meta) == 6 and meta[0] == tag
+          and meta[2:4] == [model, str(mask)] and meta[5] == mode, f"{tag} metadata")
+    check(meta[4].isdigit(), f"{tag} metadata")
+    if mode == "soak":
+        # The collector requests a margin above the acceptance target.  The
+        # measured frame window below, not this request value, is the proof.
+        check(int(meta[4]) >= target, f"{tag} short soak request")
+    else:
+        check(int(meta[4]) == target, f"{tag} metadata")
     check("begin" in stats and "end" in stats, f"{tag} missing monitor samples")
     start, end = stats["begin"], stats["end"]
     delta = [b - a for a, b in zip(start, end)]
@@ -90,7 +97,7 @@ def inspect(root, tag, model, mask, target, mode="run", reference=None):
           f"{tag} memory sample bounds")
     check(all(rss > 0 and avail >= 0 for _, rss, avail in memory), f"{tag} memory")
     if mode == "soak":
-        window_ns(memory[0][0], memory[-1][0], target * 10**9, f"{tag} short soak")
+        window_ns(first, last, target * 10**9, f"{tag} short soak")
         check(all(0 <= b[0] - a[0] <= 20 * 10**9 for a, b in zip(memory, memory[1:])),
               f"{tag} memory sample gap over 20 seconds")
     else:
@@ -106,7 +113,7 @@ def inspect(root, tag, model, mask, target, mode="run", reference=None):
         check(first <= enter <= left <= right <= leave < sampled <= last and not extra,
               "last close missed submit window or a later request interfered")
         check(stats["close"][8] > start[8], "missing GEM cleanup attempt")
-    return runs, frames, close
+    return runs, frames, close, (first, last)
 
 
 def check_overlap(tag, first, second):
@@ -127,6 +134,17 @@ def check_overlap(tag, first, second):
         check(possible == 0, "same-core dispatches overlap")
     else:
         check(observed > 0, "no confirmed overlap between distinct cores")
+
+
+def report_pair_windows(tag, a_window, b_window, seconds=None):
+    common = shared_window_ns([a_window[0], b_window[0]], [a_window[1], b_window[1]])
+    print(f"{tag} window_a_ns=[{a_window[0]},{a_window[1]}] "
+          f"window_b_ns=[{b_window[0]},{b_window[1]}] "
+          f"common_window_ns=[{max(a_window[0], b_window[0])},{min(a_window[1], b_window[1])}] "
+          f"common_duration_ns={common}")
+    if seconds is not None:
+        check(common >= seconds * 10**9, f"{tag} short shared soak")
+    return common
 
 
 def hardware(root, expected, close):
@@ -191,7 +209,7 @@ def verify(root, require_hardware):
     check(seconds > 0, "invalid soak duration")
     jobs = {}
     for name, model, core in (("refa", "A", 1), ("refb", "B", 2)):
-        _, frames, _ = inspect(root, name, model, core, 1, "ref")
+        _, frames, _, _ = inspect(root, name, model, core, 1, "ref")
         jobs[model] = frames[0][2]
     for name, model, core, n in (("soloa", "A", 1, 40), ("solob1", "B", 1, 800),
                                  ("solob2", "B", 2, 800)):
@@ -199,11 +217,14 @@ def verify(root, require_hardware):
     expected = {}
     for tag, core in (("same", 1), ("split", 2), ("soak", 2)):
         mode = "soak" if tag == "soak" else "run"
-        a, fa, _ = inspect(root, tag + "a", "A", 1, seconds if mode == "soak" else 40, mode, jobs["A"])
-        b, fb, _ = inspect(root, tag + "b", "B", core, seconds if mode == "soak" else 800, mode, jobs["B"])
+        a, fa, _, a_window = inspect(
+            root, tag + "a", "A", 1, seconds if mode == "soak" else 40, mode, jobs["A"])
+        b, fb, _, b_window = inspect(
+            root, tag + "b", "B", core, seconds if mode == "soak" else 800, mode, jobs["B"])
         ns = overlap(a, b)
         print(f"{tag} rknn_run_overlap_ms={ns / 1e6:.3f}")
         check(ns > 0, f"{tag} no overlapping calls")
+        report_pair_windows(tag, a_window, b_window, seconds if mode == "soak" else None)
         if mode == "run":
             expected[tag + "a"] = (1, fa)
             expected[tag + "b"] = (core, fb)
@@ -211,7 +232,7 @@ def verify(root, require_hardware):
     check([line.split()[1] for line in log if line.startswith("RECLAIM ")
            and line.endswith(" slots=1")] == ["exit", "sigkill", "last_fd"],
           "missing lifetime results")
-    _, frames, close = inspect(root, "busy", "A", 1, 1, "close", jobs["A"])
+    _, frames, close, _ = inspect(root, "busy", "A", 1, 1, "close", jobs["A"])
     expected["busy"] = (1, frames)
     if require_hardware or (root / "hardware.csv").exists() or (root / "reclaim.csv").exists():
         hardware(root, expected, close)

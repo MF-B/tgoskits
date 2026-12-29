@@ -7,14 +7,37 @@
 
 ```sh
 mkdir trial-01
+printf 'PR65_REBOOT_NOW\n'  # 本轮启动边界，只能出现一次
 sh compare.sh trial-01/eight
+compare_rc=$?
+printf 'PR65_COMPARE_RC=%s\n' "$compare_rc"
 sh cycle.sh trial-01
+cycle_rc=$?
+printf 'PR65_CYCLE_RC=%s\n' "$cycle_rc"
 sh placement.sh trial-01/eight
+placement_rc=$?
+printf 'PR65_PLACEMENT_RC=%s\n' "$placement_rc"
 ```
 
 把 `trial-01/eight` 全部文件、其 `placement` 子目录、以及串口原始日志一起复制到
 主机同一个 trial 根目录。串口日志必须放在 root 内，例如 `console.txt`；不要再从
 工作目录引用另一轮的 `console.txt`。主机不需要板卡也能运行下面的检查。
+
+启动边界和每个阶段的结束标记都必须出现在同一份有序串口日志中。阶段命令后立即
+记录退出码，后续再用标准输出补打标记会让码和命令脱节。采集完成、尚未改动任何
+日志前，先按本报文生成一次 `run-record.json`：
+
+```sh
+python3 -B make_run_record.py trial-01/eight/console.txt \
+  --boot-marker PR65_REBOOT_NOW --stage compare=PR65_COMPARE_RC= \
+  --stage cycle=PR65_CYCLE_RC= --stage placement=PR65_PLACEMENT_RC= \
+  --output trial-01/eight/run-record.json
+```
+
+记录包含唯一 boot 标记，以及各阶段的退出码、结束标记、转换数和**本轮实测的**
+内核时间戳范围（含首尾转换记录）。请把这份记录和原始日志一起保存。重新封存时
+继续使用原始记录；不要从被怀疑修改过的日志重新生成边界，否则等于篡改验收依据。
+缺失、重复的 boot 标记，阶段标记不在 boot 后或转换记录落在记录范围之外都会失败。
 
 ## 封存与一条命令复核
 
@@ -29,7 +52,8 @@ python3 -B ../board_regression.py seal trial-01/eight --suite task8 \
   --command "sh compare.sh trial-01/eight; sh cycle.sh trial-01; sh placement.sh trial-01/eight" \
   --started-utc <ISO8601> --finished-utc <ISO8601> --result PASS \
   --model trial-01/eight/mobile.rknn --input trial-01/eight/inputs.sha256 \
-  --dtb <本轮DTB> --loader <本轮加载器>
+  --dtb <本轮DTB> --loader <本轮加载器> \
+  --run-record trial-01/eight/run-record.json
 python3 -B ../board_regression.py check-task8 trial-01/eight \
   --placement trial-01/eight/placement --console console.txt
 ```
@@ -39,6 +63,20 @@ python3 -B ../board_regression.py check-task8 trial-01/eight \
 `--placement` 目录内每个文件都已封存，再执行原有逐帧、读回和转换断言。未传
 `--manifest` 也默认读取 root 下的 manifest；缺失、篡改或 suite 错误都返回非零。
 `--repeat` 若提供，也必须位于 root 且已被封存。
+
+`check-task8` 的验收只看完整的成功记录：`run.result` 必须是 `PASS`，environment、
+commands、DTB、加载器、模型和输入摘要都不能为空，boot 标记及三个阶段的记录必须
+完整，三个阶段退出码均为 0 且标记与实际采集一致，转换总数必须是 15。缺项、标成
+`FAIL`/`not-evaluated` 的记录仍然可以封存用于诊断，但不能通过验收。
+
+转换校验会把清单中声明的全部 console 日志按顺序拼接，再把所有 `rknpu load/opp`
+记录按内核单调时间统一排序；不会逐文件排序后拼接。每个阶段还必须在记录的内核
+时间范围内，且数量与 `transition_count` 一致。这样把相邻打印的时间戳互换后拆到
+两个文件，或把另一启动的高时间戳记录拼进当前启动，都不能借用原来的通过结果。
+
+`check_board.py` 还会检查 `refa.log`/`refb.log` 的 `END 0 0 1` 及完整帧记录，
+并把 `inputs.sha256` 中所有相对路径的封存输入（包括 `mobile.rknn`、`A.ref` 和
+`B.ref`）重新算摘要。改坏参考输出、让参考生成失败或让模型与摘要不一致都会失败。
 
 本次在 ROCK 4D 上从干净重启开始跑完三条脚本的正式记录（commit
 `cf7ea99dd3975c6dd37de63c3d22f7306c11da2d`，镜像 SHA-256
@@ -85,7 +123,8 @@ for i, line in enumerate(lines):
         lines[i] = " ".join(fields)
 p.write_text("\n".join(lines) + "\n")
 PY
-# 用同样的 environment/command/input 参数重新 seal trial-short，只把 --result 写成 EXPECT-REJECT；
+# 用同样的 environment/command/input 参数和原始 --run-record 重新 seal trial-short；
+# 这是反例样本，--result 仍写 PASS（原记录内容是成功的，但被缩短的帧窗口应被门限拒绝）。
 # 然后运行同样的 check-task8 命令，预期非零退出，例如：
 #   ValueError: short run fixeda
 ```

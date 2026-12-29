@@ -21,7 +21,7 @@ aarch64-linux-gnu-readelf --version-info bench lifetime | grep GLIBC_
 
 原板运行库可加载依赖 GLIBC_2.34 的程序，但不提供 GLIBC_2.38。保持上述 GNU C11 构建选项及源码中的 `_DEFAULT_SOURCE`，核对 `bench` 使用 `strtol@GLIBC_2.17`，避免交叉编译器引入 `__isoc23_strtol@GLIBC_2.38`。
 
-将 `bench`、`lifetime`、`run.sh` 与 `mobile.rknn` 放在同一目录。板端需提供 `sh`、`sha256sum`、`ln`、`mkdir` 和可写空间。若有原板的 `/opt/ros2-loopback/lib/ld-linux-aarch64.so.1`，脚本会显式加载它。记录内核提交、板卡、运行库和采集设置，保留运行目录。输出目录须为新路径。
+将 `bench`、`lifetime`、`run.sh` 与 `mobile.rknn` 放在同一目录。板端需提供 `sh`、`sha256sum`、`cp`、`mkdir` 和可写空间。若有原板的 `/opt/ros2-loopback/lib/ld-linux-aarch64.so.1`，脚本会显式加载它。记录内核提交、板卡、运行库和采集设置，保留运行目录。输出目录须为新路径。脚本用 `cp -L` 把真实模型复制到输出目录，不再创建 `mobile.rknn` 软链，因为封存器会拒绝符号链接。
 
 普通基准运行 `sh run.sh trial-01 3600`。若要执行第 2 节的严格复核，按[观测步骤](trace/README.md)构建临时镜像并运行 `sh run-traced.sh trial-02 3600`，每组独占新目录。
 
@@ -38,7 +38,7 @@ aarch64-linux-gnu-readelf --version-info bench lifetime | grep GLIBC_
 | 双模型异核 | `split` | 1，40 帧 | 2，800 帧 |
 | 持续异核并发 | `soak` | 1，默认 3,600 秒 | 2，默认 3,600 秒 |
 
-最后一个参数决定持续运行的秒数。短测只用于检查采集路径，正式长测至少保留一小时。每个进程持续使用同一个上下文。每 10 秒及首尾的 `MEM` 行记录单调时钟、`/proc/self/status` 的 `VmRSS`、`/proc/meminfo` 的 `MemAvailable`，单位为 ns 和 KiB。复核持续增长时应结合整条曲线、驱动资源记录和空闲背景内存，系统内存变化本身无法定位 GEM 泄漏。
+最后一个参数是 soak 的验收目标秒数；采集脚本给两个进程各请求“目标 + 5 秒”，以吸收 A/B 启动偏斜，`complete` 仍记录目标值。短测只用于检查采集路径，正式长测至少保留一小时。复核严格按实测帧窗口判定：每个进程从第 0 帧开始到末帧结束都须达到目标，A/B 两个实测窗口的共同交集也须达到目标；同时报告两个窗口与交集。`MEM` 只用于内存统计，不能用首尾 MEM 采样延长窗口或代替共同交集。每个进程持续使用同一个上下文。每 10 秒及首尾的 `MEM` 行记录单调时钟、`/proc/self/status` 的 `VmRSS`、`/proc/meminfo` 的 `MemAvailable`，单位为 ns 和 KiB。复核持续增长时应结合整条曲线、驱动资源记录和空闲背景内存，系统内存变化本身无法定位 GEM 泄漏。
 
 ## 2. 离线复核
 

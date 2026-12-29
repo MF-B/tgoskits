@@ -10,11 +10,15 @@ if [ "$seconds" -lt 1 ] || [ "$seconds" -gt 86400 ]; then
     echo "Use a duration from 1 to 86400 seconds" >&2
     exit 1
 fi
+# Request a small margin so both independently measured frame windows and
+# their common intersection can still reach the requested target.
+soak_request=$((seconds + 5))
 demo=/opt/rk3576-npu-demo
 lib=/opt/ros2-loopback/lib
 export LD_LIBRARY_PATH=$demo:$lib
 mkdir "$out"
-ln -s "$PWD/mobile.rknn" "$out/mobile.rknn"
+# seal rejects symlinks; copy the real model into the trial.
+cp -L "$PWD/mobile.rknn" "$out/mobile.rknn"
 bin=$PWD
 cd "$out"
 
@@ -62,7 +66,7 @@ bench B 1 800 solob1 - run
 bench B 2 800 solob2 - run
 capture same pair same 1 40 800 run
 capture split pair split 2 40 800 run
-pair soak 2 "$seconds" "$seconds" soak
+pair soak 2 "$soak_request" "$soak_request" soak
 launch "$bin/lifetime" >lifetime.log 2>&1
 capture busy bench A 1 1 busy - close
 sha256sum -c inputs.sha256 >checked.log

@@ -15,8 +15,13 @@ class ReadbackTest(unittest.TestCase):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
         self.root = Path(home.name)
-        self.save("mobile.rknn", "model")
-        self.save("inputs.sha256", hashlib.sha256(b"model").hexdigest() + "  mobile.rknn\n")
+        for name, data in (("mobile.rknn", b"model"), ("A.ref", b"reference-a"),
+                           ("B.ref", b"reference-b")):
+            self.save(name, data.decode())
+        self.save("inputs.sha256", "".join(
+            f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+            for name, data in (("mobile.rknn", b"model"), ("A.ref", b"reference-a"),
+                               ("B.ref", b"reference-b"))))
         for phase, idle, start in (("fixed", verify.HIGH, 10), ("dynamic", verify.LOW, 90)):
             self.trace(phase + "a", start, 3588000, 61)
             self.trace(phase + "b", start + 1, 2002, 61)

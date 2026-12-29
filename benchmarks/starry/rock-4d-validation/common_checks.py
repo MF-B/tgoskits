@@ -6,6 +6,9 @@ formats; only the measurement, ordering and result primitives are shared.
 import re
 
 
+KERNEL_TIMESTAMP = re.compile(r"^\s*\[\s*(\d+)\.(\d+)\s")
+
+
 def require(condition, reason):
     if not condition:
         raise ValueError(reason)
@@ -30,12 +33,15 @@ def ordered_kernel_events(lines):
     """Parse printk timestamps and order kernel events independently of UART."""
     measured = []
     for line in lines:
-        stamp = re.match(r"\[\s*(\d+)\.(\d+)\s", line)
-        require(stamp, f"missing kernel timestamp: {line.strip()}")
-        ns = int(stamp.group(1)) * 1_000_000_000
-        ns += int(stamp.group(2).ljust(9, "0")[:9])
+        ns = kernel_timestamp_ns(line)
         measured.append((ns, line.strip()))
     return sorted(measured, key=lambda item: item[0])
+
+
+def kernel_timestamp_ns(line):
+    stamp = KERNEL_TIMESTAMP.match(line)
+    require(stamp, f"missing kernel timestamp: {line.strip()}")
+    return int(stamp.group(1)) * 1_000_000_000 + int(stamp.group(2).ljust(9, "0")[:9])
 
 
 def successful_exit(returncode, reason):

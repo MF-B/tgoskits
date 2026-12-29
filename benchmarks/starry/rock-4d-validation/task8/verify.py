@@ -1,7 +1,7 @@
 """Audit the published observations offline. This script never talks to a board."""
 import argparse
 import hashlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import sys
 
@@ -63,9 +63,22 @@ def check_model(root):
     check(not model.is_symlink() and model.is_file() and model.stat().st_size > 0,
           "expected a regular mobile.rknn")
     entries = (root / "inputs.sha256").read_text(encoding="utf-8").splitlines()
-    hashes = [digest for digest, name in (line.split(maxsplit=1) for line in entries)
-              if name == model.name]
-    check(hashes == [hashlib.sha256(model.read_bytes()).hexdigest()], "mobile.rknn checksum")
+    hashes = {}
+    for line in entries:
+        digest, name = line.split(maxsplit=1)
+        check(name not in hashes, f"duplicate input digest: {name}")
+        hashes[name] = digest
+    for name in ("mobile.rknn", "A.ref", "B.ref"):
+        check(name in hashes, f"missing input digest: {name}")
+    for name, digest in hashes.items():
+        relative = PurePosixPath(name)
+        if relative.is_absolute():
+            # Firmware/demo inputs live outside the board trial on the host.
+            continue
+        check(".." not in relative.parts, f"input path escapes trial: {name}")
+        target = root.joinpath(*relative.parts)
+        check(not target.is_symlink() and target.is_file(), f"missing input file: {name}")
+        check(hashlib.sha256(target.read_bytes()).hexdigest() == digest, f"input checksum: {name}")
 
 
 def workload(root, tag, size):

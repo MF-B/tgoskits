@@ -64,6 +64,12 @@ cat start.opp
 sleep 1
 launch "$root/opp" get >before.opp 2>&1 || ok=0
 cat before.opp
+if grep -q ' op=get before=700000000,775000 ret=0 after=700000000,775000$' before.opp; then
+  idle_before=1
+else
+  idle_before=0
+  ok=0
+fi
 launch "$root/bench" A 1 "$smoke_seconds" smoke-dynamic - soak >dynamic.log 2>&1
 dynamic_rc=$?
 tail -n 3 dynamic.log
@@ -76,7 +82,13 @@ case "$dynamic_count" in ''|*[!0-9]*) ok=0 ;; *) [ "$dynamic_count" -gt 0 ] || o
 sleep 1
 launch "$root/opp" get >after.opp 2>&1 || ok=0
 cat after.opp
-echo "$marker summary=seconds:$smoke_seconds,fixed_rc:$fixed_rc,fixed_count:$fixed_count,dynamic_rc:$dynamic_rc,dynamic_count:$dynamic_count,ok:$ok"
+if grep -q ' op=get before=700000000,775000 ret=0 after=700000000,775000$' after.opp; then
+  idle_after=1
+else
+  idle_after=0
+  ok=0
+fi
+echo "$marker summary=seconds:$smoke_seconds,fixed_rc:$fixed_rc,fixed_count:$fixed_count,dynamic_rc:$dynamic_rc,dynamic_count:$dynamic_count,idle_before:$idle_before,idle_after:$idle_after,ok:$ok"
 if [ "$ok" -eq 1 ]; then
   echo "${marker}_OK seconds=$smoke_seconds fixed_count=$fixed_count dynamic_count=$dynamic_count"
 else

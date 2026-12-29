@@ -1,28 +1,68 @@
 """Audit board trials and replay the published kernel events."""
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from common_checks import ordered_kernel_events
+from common_checks import kernel_timestamp_ns, ordered_kernel_events
 from verify import HIGH, LOW, ROOT, check, check_model, compare, point, workload
 
 
-def transitions(paths, *, with_placement=False):
+def transitions(paths, *, with_placement=False, manifest=None):
     """Keep only measured load decisions and the actual writes and readbacks."""
+    lines = []
     events = []
     for path in paths:
         text = path.read_text(encoding="utf-8", errors="replace")
+        lines.extend(re.sub(r"\x1b\[[0-9;]*m", "", text).splitlines())
+    if manifest is None:
+        measured = [line for line in lines
+                    if "rknpu load " in line or "rknpu opp " in line]
+        events = [line for _, line in ordered_kernel_events(measured)]
+    else:
+        run = manifest["run"]
+        boot_marker = run["boot_marker"]
+        boot_positions = [index for index, line in enumerate(lines)
+                          if line.strip() == boot_marker]
+        check(len(boot_positions) == 1, f"boot marker count {len(boot_positions)}")
+        previous = boot_positions[0]
+        check(not any("rknpu load " in line or "rknpu opp " in line
+                      for line in lines[:previous]), "transition before boot marker")
         measured = []
-        for line in re.sub(r"\x1b\[[0-9;]*m", "", text).splitlines():
-            if "rknpu load " in line or "rknpu opp " in line:
-                # Console delivery may interleave adjacent printk records from
-                # different CPUs. Their kernel monotonic timestamp, not UART
-                # arrival order, defines the hardware operation order.
-                measured.append(line)
-        events.extend(line for _, line in ordered_kernel_events(measured))
+        previous_end = -1
+        for stage in run["stages"]:
+            matches = [index for index, line in enumerate(lines)
+                       if line.strip() == stage["done_marker"]]
+            check(len(matches) == 1, f"stage marker count {stage['name']} {len(matches)}")
+            index = matches[0]
+            check(index > previous, f"stage marker out of order {stage['name']}")
+            records = [line for line in lines[previous + 1:index]
+                       if "rknpu load " in line or "rknpu opp " in line]
+            check(len(records) == stage["transition_count"] * 5,
+                  f"stage transition count {stage['name']}")
+            stamps = [kernel_timestamp_ns(line) for line in records]
+            check(stage["kernel_start_ns"] <= min(stamps) and max(stamps) <= stage["kernel_end_ns"],
+                  f"transition outside stage time range {stage['name']}")
+            check(min(stamps) == stage["kernel_start_ns"]
+                  and max(stamps) == stage["kernel_end_ns"],
+                  f"stage time range does not match capture {stage['name']}")
+            check(stage["kernel_start_ns"] >= previous_end,
+                  f"stage time range out of order {stage['name']}")
+            print(f"stage {stage['name']} exit_code={stage['exit_code']} "
+                  f"kernel_ns=[{stage['kernel_start_ns']},{stage['kernel_end_ns']}] "
+                  f"transitions={stage['transition_count']}")
+            measured.extend(records)
+            previous = index
+            previous_end = stage["kernel_end_ns"]
+        check(not any("rknpu load " in line or "rknpu opp " in line
+                      for line in lines[previous + 1:]), "transition after last stage marker")
+        # UART arrival order is not evidence; sort the combined files globally
+        # by kernel time so splitting a swap across two console files cannot
+        # hide it.
+        events = [line for _, line in ordered_kernel_events(measured)]
     up = ["write rail uv=800000 selector=48", "readback hz=700000000 uv=800000",
           "write clock hz=800000000", "readback hz=800000000 uv=800000"]
     down = ["write clock hz=700000000", "readback hz=700000000 uv=800000",
@@ -133,6 +173,11 @@ def audit(root, repeat):
         digest, name = line.split(maxsplit=1)
         print(digest, Path(name).name)
     print((root / "guard.log").read_text().strip())
+    # Reference generation has its own END status.  These logs were previously
+    # written but never audited, so a failed reference run could be sealed as a
+    # successful trial.
+    workload(root, "refa", 3588000)
+    workload(root, "refb", 2002)
     previous = compare(root)
     for phase in ("fixed", "dynamic"):
         for model in ("A", "B"):
@@ -150,7 +195,11 @@ if __name__ == "__main__":
     parser.add_argument("--repeat", type=Path, help="separate directory for cycle.sh files")
     parser.add_argument("--placement", type=Path, help="task7 same/split logs and OPP samples")
     parser.add_argument("--console", type=Path, nargs="+", help="ordered console logs for both phases")
+    parser.add_argument("--manifest", type=Path, help="sealed manifest with boot/stage bounds")
     args = parser.parse_args()
+    manifest = None
+    if args.manifest:
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     previous = -1
     if args.trial:
         previous = audit(args.trial, args.repeat or args.trial)
@@ -161,6 +210,7 @@ if __name__ == "__main__":
         placements(args.placement, previous)
     if args.console or not (args.trial or args.placement):
         records = transitions(args.console or [ROOT / "board-a" / "transitions.txt"],
-                              with_placement=bool(args.placement) or not args.console)
+                              with_placement=bool(args.placement) or not args.console,
+                              manifest=manifest)
         print("\n".join(records))
         print(f"PASS {len(records)//5} ordered transitions")
