@@ -8,7 +8,7 @@ import signal
 import sys
 
 from telemetry import delta
-from workload import profile, topology
+from workload import TEMPLATE_VERSION, profile, topology
 
 NS = 1_000_000_000
 
@@ -208,11 +208,19 @@ def audit(root):
     cfg = meta['config']
     nodes, groups = topology(cfg)
     check(meta['version'] == 1 and meta['nodes'] == nodes and meta['groups'] == groups, 'topology mismatch')
+    template_version = meta.get('template_version')
+    if template_version is not None:
+        check(template_version == TEMPLATE_VERSION,
+              f'workload template version {template_version} != {TEMPLATE_VERSION}')
     check(meta['localhost_only'] == '0' and meta['rmw'] == 'rmw_fastrtps_cpp' and
           meta['publication'] == 'SYNCHRONOUS', 'middleware configuration mismatch')
     xml = (root / 'transport.xml').read_bytes()
-    check(sha256(xml).hexdigest() == meta['profile_sha256'] and xml.decode() == profile(cfg, len(groups)),
-          'transport configuration changed')
+    check(sha256(xml).hexdigest() == meta['profile_sha256'],
+          'transport profile hash mismatch')
+    if xml.decode() != profile(cfg, len(groups)):
+        if template_version is None:
+            raise ValueError('legacy workload template record; cannot revalidate with current template')
+        raise ValueError('transport configuration changed')
     count = cfg['cycles'] if cfg['mode'] == 'restart' else 1
     rows = [audit_round(root / f'round-{i:04d}', cfg, nodes, groups) for i in range(1, count + 1)]
     status = 'FAIL' if any(r['violations'] for r in rows) else 'PASS'

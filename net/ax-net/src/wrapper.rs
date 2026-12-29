@@ -21,7 +21,10 @@
 //!
 //! The wrapper lock protects smoltcp socket state. Callers should keep the lock
 //! scoped to direct socket access and avoid waking tasks or acquiring the outer
-//! service lock while it is held.
+//! service lock while it is held. Loopback delivery holds `udp_binds` across the
+//! socket-set lookup and the enqueue (`udp_binds -> inner`), and `remove`
+//! follows the same order, so close/rebind cannot replace the receiver between
+//! lookup and delivery.
 
 use alloc::{vec, vec::Vec};
 
@@ -80,6 +83,41 @@ impl<'a> SocketSetWrapper<'a> {
         f(socket)
     }
 
+    /// Runs `f` with the uniquely bound IPv4 loopback UDP receiver.
+    ///
+    /// The bind table stays locked from lookup through the socket-set access
+    /// and `f`, so a concurrent close/rebind cannot replace or invalidate the
+    /// target after it was selected. Ambiguous reuse-port groups and
+    /// missing/stale handles yield `None`; the caller then falls back to the
+    /// normal router path.
+    ///
+    /// Lock order is `udp_binds -> inner`, matching [`remove`](Self::remove);
+    /// callers must not hold `inner` when calling this method.
+    pub fn with_unique_udp_loopback<T, R, F>(
+        &self,
+        dst_addr: IpAddress,
+        dst_port: u16,
+        f: F,
+    ) -> Option<R>
+    where
+        T: AnySocket<'a>,
+        F: FnOnce(&mut T) -> R,
+    {
+        let binds = self.udp_binds.lock();
+        let entries = binds.get(&dst_port)?;
+        let mut matching = entries
+            .iter()
+            .filter(|entry| entry.addr.is_none() || entry.addr == Some(dst_addr));
+        let first = matching.next()?;
+        if matching.next().is_some() {
+            return None;
+        }
+        let handle = first.handle;
+        let mut set = self.inner.lock();
+        let socket = set.try_get_mut::<T>(handle)?;
+        Some(f(socket))
+    }
+
     /// Records a public UDP bind with Linux address and reuse conflict checks.
     pub fn udp_bind(
         &self,
@@ -123,17 +161,16 @@ impl<'a> SocketSetWrapper<'a> {
         }
     }
 
-    /// Removes any UDP bind table entries owned by `handle`.
-    pub fn udp_unbind(&self, handle: SocketHandle) {
-        self.udp_binds.lock().retain(|_, entries| {
+    /// Removes a socket and all wrapper-maintained side-table state.
+    pub fn remove(&self, handle: SocketHandle) {
+        // Hold `udp_binds` until the handle is removed from `inner`, matching
+        // the `udp_binds -> inner` order used by loopback delivery. A lookup
+        // therefore never observes a half-removed binding or a stale handle.
+        let mut binds = self.udp_binds.lock();
+        binds.retain(|_, entries| {
             entries.retain(|entry| entry.handle != handle);
             !entries.is_empty()
         });
-    }
-
-    /// Removes a socket and all wrapper-maintained side-table state.
-    pub fn remove(&self, handle: SocketHandle) {
-        self.udp_unbind(handle);
         self.inner.lock().remove(handle);
         debug!("socket {}: destroyed", handle);
     }
@@ -149,12 +186,18 @@ fn udp_binds_conflict(entry: &UdpBoundEntry, addr: Option<IpAddress>, reuse_port
 #[cfg(test)]
 mod tests {
     use alloc::vec;
+    use std::{
+        sync::{Arc, mpsc},
+        thread,
+        time::Duration,
+    };
 
     use smoltcp::{
         iface::SocketSet,
+        phy::PacketMeta,
         socket::udp,
         storage::PacketMetadata,
-        wire::{IpAddress, Ipv4Address},
+        wire::{IpAddress, IpEndpoint, Ipv4Address},
     };
 
     use super::*;
@@ -200,5 +243,163 @@ mod tests {
         assert!(udp_binds_conflict(&plain, specific, true));
         assert!(!udp_binds_conflict(&reuse, specific, true));
         assert!(udp_binds_conflict(&reuse, None, true));
+    }
+
+    fn loopback_socket() -> udp::Socket<'static> {
+        udp::Socket::new(
+            udp::PacketBuffer::new(vec![PacketMetadata::EMPTY; 1], vec![0; 16]),
+            udp::PacketBuffer::new(vec![PacketMetadata::EMPTY; 1], vec![0; 16]),
+        )
+    }
+
+    fn loopback_metadata() -> udp::UdpMetadata {
+        udp::UdpMetadata {
+            endpoint: IpEndpoint::new(addr(127, 0, 0, 1), 5000),
+            local_address: Some(addr(127, 0, 0, 1)),
+            meta: PacketMeta::default(),
+        }
+    }
+
+    fn has_unique_loopback_target(
+        sockets: &SocketSetWrapper<'_>,
+        addr: IpAddress,
+        port: u16,
+    ) -> bool {
+        sockets
+            .with_unique_udp_loopback::<udp::Socket, _, _>(addr, port, |_| ())
+            .is_some()
+    }
+
+    fn received_byte(sockets: &SocketSetWrapper<'_>, handle: SocketHandle) -> u8 {
+        let mut set = sockets.inner.lock();
+        let (payload, _) = set.get_mut::<udp::Socket>(handle).recv().unwrap();
+        payload[0]
+    }
+
+    #[test]
+    fn loopback_target_requires_one_matching_udp_binding() {
+        let sockets = SocketSetWrapper::new();
+        let loopback = addr(127, 0, 0, 1);
+        let first = sockets.add(loopback_socket());
+        sockets
+            .udp_bind(first, loopback, 4000, true, false)
+            .unwrap();
+        assert!(has_unique_loopback_target(&sockets, loopback, 4000));
+        assert!(!has_unique_loopback_target(
+            &sockets,
+            addr(127, 0, 0, 2),
+            4000
+        ));
+        assert!(!has_unique_loopback_target(&sockets, loopback, 4001));
+
+        let second = sockets.add(loopback_socket());
+        sockets
+            .udp_bind(second, loopback, 4000, true, false)
+            .unwrap();
+        assert!(!has_unique_loopback_target(&sockets, loopback, 4000));
+        sockets.remove(first);
+        assert!(has_unique_loopback_target(&sockets, loopback, 4000));
+
+        let delivered =
+            sockets.with_unique_udp_loopback::<udp::Socket, _, _>(loopback, 4000, |socket| {
+                socket.loopback_enqueue_with(1, loopback_metadata(), |buf| buf[0] = b'b')
+            });
+        assert_eq!(delivered, Some(true));
+        assert_eq!(received_byte(&sockets, second), b'b');
+    }
+
+    #[test]
+    fn loopback_delivery_holds_bind_table_until_the_enqueue_finishes() {
+        let sockets = SocketSetWrapper::new();
+        let loopback = addr(127, 0, 0, 1);
+        let first = sockets.add(loopback_socket());
+        sockets
+            .udp_bind(first, loopback, 4100, true, false)
+            .unwrap();
+
+        let delivered =
+            sockets.with_unique_udp_loopback::<udp::Socket, _, _>(loopback, 4100, |socket| {
+                // A concurrent close/rebind must wait for the in-flight
+                // delivery instead of replacing the looked-up target.
+                assert!(sockets.udp_binds.is_locked());
+                assert!(sockets.inner.is_locked());
+                socket.loopback_enqueue_with(1, loopback_metadata(), |buf| buf[0] = b'a')
+            });
+        assert_eq!(delivered, Some(true));
+
+        // Closing and rebinding the same port must route the next delivery to
+        // the current owner, never the removed handle.
+        sockets.remove(first);
+        assert!(!has_unique_loopback_target(&sockets, loopback, 4100));
+        let second = sockets.add(loopback_socket());
+        sockets
+            .udp_bind(second, loopback, 4100, true, false)
+            .unwrap();
+        assert!(has_unique_loopback_target(&sockets, loopback, 4100));
+
+        let delivered =
+            sockets.with_unique_udp_loopback::<udp::Socket, _, _>(loopback, 4100, |socket| {
+                socket.loopback_enqueue_with(1, loopback_metadata(), |buf| buf[0] = b'b')
+            });
+        assert_eq!(delivered, Some(true));
+        assert_eq!(received_byte(&sockets, second), b'b');
+    }
+
+    #[test]
+    fn concurrent_rebind_waits_for_in_flight_loopback_delivery() {
+        let sockets = Arc::new(SocketSetWrapper::new());
+        let loopback = addr(127, 0, 0, 1);
+        let first = sockets.add(loopback_socket());
+        sockets
+            .udp_bind(first, loopback, 4200, true, false)
+            .unwrap();
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let delivery_sockets = Arc::clone(&sockets);
+        let delivery = thread::spawn(move || {
+            delivery_sockets.with_unique_udp_loopback::<udp::Socket, _, _>(
+                loopback,
+                4200,
+                |socket| {
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    socket.loopback_enqueue_with(1, loopback_metadata(), |buf| buf[0] = b'a')
+                },
+            )
+        });
+        entered_rx.recv().unwrap();
+        assert!(sockets.udp_binds.is_locked());
+        assert!(sockets.inner.is_locked());
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let rebind_sockets = Arc::clone(&sockets);
+        let rebind = thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            rebind_sockets.remove(first);
+            let second = rebind_sockets.add(loopback_socket());
+            rebind_sockets
+                .udp_bind(second, loopback, 4200, true, false)
+                .unwrap();
+            done_tx.send(second).unwrap();
+        });
+        started_rx.recv().unwrap();
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "close/rebind completed while loopback delivery held the bind table"
+        );
+
+        release_tx.send(()).unwrap();
+        assert_eq!(delivery.join().unwrap(), Some(true));
+        let second = done_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        rebind.join().unwrap();
+
+        let delivered =
+            sockets.with_unique_udp_loopback::<udp::Socket, _, _>(loopback, 4200, |socket| {
+                socket.loopback_enqueue_with(1, loopback_metadata(), |buf| buf[0] = b'b')
+            });
+        assert_eq!(delivered, Some(true));
+        assert_eq!(received_byte(&sockets, second), b'b');
     }
 }

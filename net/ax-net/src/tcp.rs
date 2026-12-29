@@ -1408,6 +1408,7 @@ mod tests {
 
     #[test]
     fn consuming_receive_window_publishes_progress_after_an_early_poll() {
+        let _guard = crate::HOST_SOCKET_TEST_LOCK.lock();
         let _pair_lock = TCP_PAIR_LOCK.lock().unwrap();
         let now = Instant::from_millis(0);
         let (pair, mut interface, mut device) = connected_tcp_pair(now);
@@ -1451,6 +1452,7 @@ mod tests {
 
     #[test]
     fn buffered_data_remains_readable_after_peer_fin() {
+        let _guard = crate::HOST_SOCKET_TEST_LOCK.lock();
         let _pair_lock = TCP_PAIR_LOCK.lock().unwrap();
         let now = Instant::from_millis(0);
         let (pair, mut interface, mut device) = connected_tcp_pair(now);
@@ -1488,6 +1490,7 @@ mod tests {
 
     #[test]
     fn reset_notifies_error_only_observers() {
+        let _guard = crate::HOST_SOCKET_TEST_LOCK.lock();
         let _pair_lock = TCP_PAIR_LOCK.lock().unwrap();
         let now = Instant::from_millis(0);
         let (pair, mut interface, mut device) = connected_tcp_pair(now);
@@ -1511,6 +1514,7 @@ mod tests {
 
     #[test]
     fn full_shutdown_preserves_positive_linger() {
+        let _guard = crate::HOST_SOCKET_TEST_LOCK.lock();
         let _pair_lock = TCP_PAIR_LOCK.lock().unwrap();
         let (mut pair, _interface, _device) = connected_tcp_pair(Instant::from_millis(0));
         let sender = &mut pair.0[1];

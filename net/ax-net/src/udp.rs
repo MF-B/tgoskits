@@ -48,7 +48,10 @@ use crate::{
     SOCKET_SET, SendFlags, SendOptions, Shutdown, SocketAddrEx, SocketDeferPollWake, SocketOps,
     addr::allocate_ephemeral_port,
     config::{DeviceBinding, InterfaceId},
-    consts::{UDP_RX_BUF_LEN, UDP_TX_BUF_LEN},
+    consts::{
+        SO_RCVBUF_MIN, SO_RCVBUF_REQUEST_MAX, UDP_RX_BUF_LEN, UDP_RX_BYTES_PER_PACKET_SLOT,
+        UDP_TX_BUF_LEN,
+    },
     flush_egress,
     general::GeneralOptions,
     get_control, interface_by_id,
@@ -58,7 +61,7 @@ use crate::{
         SetSocketOption,
     },
     request_poll,
-    rx_meta::{ReceivedTrafficClass, received_traffic_class},
+    rx_meta::{ReceivedTrafficClass, packet_meta_for_traffic_class, received_traffic_class},
 };
 
 const RCV_SHUTDOWN: u8 = 1;
@@ -120,7 +123,13 @@ impl UdpSocket {
     pub fn new() -> Self {
         Self {
             handle: SOCKET_SET.add(smol::Socket::new(
-                smol::PacketBuffer::new(vec![PacketMetadata::EMPTY; 256], vec![0; UDP_RX_BUF_LEN]),
+                smol::PacketBuffer::new(
+                    vec![
+                        PacketMetadata::EMPTY;
+                        UDP_RX_BUF_LEN.div_ceil(UDP_RX_BYTES_PER_PACKET_SLOT)
+                    ],
+                    vec![0; UDP_RX_BUF_LEN],
+                ),
                 smol::PacketBuffer::new(vec![PacketMetadata::EMPTY; 256], vec![0; UDP_TX_BUF_LEN]),
             )),
             bind_lock: Mutex::new(()),
@@ -367,7 +376,7 @@ impl Configurable for UdpSocket {
                 **size = UDP_TX_BUF_LEN;
             }
             O::ReceiveBuffer(size) => {
-                **size = UDP_RX_BUF_LEN;
+                **size = self.with_smol_socket(|socket| socket.receive_buffer_limit());
             }
             O::Ipv4MulticastInterface(interface) => {
                 **interface = self.multicast.lock().output;
@@ -389,6 +398,14 @@ impl Configurable for UdpSocket {
         if let O::IpTos(tos) = option {
             self.general.set_ip_tos(*tos);
             self.sync_tracked_egress_ip_tos();
+            return Ok(true);
+        }
+
+        if let O::ReceiveBuffer(requested) = option {
+            let bytes = (2 * (*requested).min(SO_RCVBUF_REQUEST_MAX)).max(SO_RCVBUF_MIN);
+            let packets = bytes.div_ceil(UDP_RX_BYTES_PER_PACKET_SLOT);
+            self.with_smol_socket(|socket| socket.set_receive_buffer_limit(packets, bytes))
+                .map_err(|_| NetError::NoMemory)?;
             return Ok(true);
         }
 
@@ -543,18 +560,22 @@ impl SocketOps for UdpSocket {
             if self.shutdown_state.load(Ordering::Acquire) & SEND_SHUTDOWN != 0 {
                 return Err(NetError::BrokenPipe);
             }
-            let mut tmp = alloc::vec![0u8; len];
-            let read = src.read(&mut tmp)?;
-            if cork.is_none() {
+            // Stage the complete buffer before changing the cork so a failed
+            // or short read leaves the pending datagram untouched.
+            let mut staged = vec![0u8; len];
+            if len != 0 {
+                src.read_exact(&mut staged)?;
+            }
+            if let Some(pending) = cork.as_mut() {
+                pending.buf.extend_from_slice(&staged);
+            } else {
                 *cork = Some(CorkState {
-                    buf: tmp[..read].to_vec(),
+                    buf: staged,
                     remote: remote_addr,
                     source: source_addr,
                 });
-            } else {
-                cork.as_mut().unwrap().buf.extend_from_slice(&tmp[..read]);
             }
-            return Ok(read);
+            return Ok(len);
         }
 
         // Resolve destination for direct send or cork flush.
@@ -569,11 +590,10 @@ impl SocketOps for UdpSocket {
             None => self.remote_endpoint().ok(),
         };
 
-        request_poll();
         let mut cork_guard = self.cork.lock();
         // When flushing corked data, always use the endpoint captured
         // at the first MSG_MORE call (matching Linux semantics).
-        let (endpoint, local_addr, payload_len) = if let Some(ref c) = *cork_guard {
+        let (endpoint, local_addr, payload_len, buffered) = if let Some(ref c) = *cork_guard {
             let total = c
                 .buf
                 .len()
@@ -582,7 +602,7 @@ impl SocketOps for UdpSocket {
             if total > max_payload_len(c.remote.addr) {
                 return Err(NetError::MessageTooLong);
             }
-            (c.remote, Some(c.source), total)
+            (c.remote, Some(c.source), total, c.buf.len())
         } else {
             match resolved {
                 Some((remote, source)) => {
@@ -592,7 +612,7 @@ impl SocketOps for UdpSocket {
                     if src.remaining() > max_payload_len(remote.addr) {
                         return Err(NetError::MessageTooLong);
                     }
-                    (remote, Some(source), src.remaining())
+                    (remote, Some(source), src.remaining(), 0)
                 }
                 None => return Err(NetError::DestAddrRequired),
             }
@@ -600,6 +620,65 @@ impl SocketOps for UdpSocket {
         if self.shutdown_state.load(Ordering::Acquire) & SEND_SHUTDOWN != 0 {
             return Err(NetError::BrokenPipe);
         }
+
+        // Stage the entire payload before committing the datagram. A datagram
+        // must never be enqueued, wake its receiver, or consume pending cork
+        // state unless every byte was read from the caller's buffer.
+        let mut staged = vec![0u8; payload_len];
+        if let Some(pending) = cork_guard.as_ref() {
+            staged[..buffered].copy_from_slice(&pending.buf);
+        }
+        let cur_read = payload_len - buffered;
+        if cur_read != 0 {
+            src.read_exact(&mut staged[buffered..])?;
+        }
+
+        // Fast path for local IPv4 UDP: deliver directly into the uniquely
+        // bound receiver's smoltcp receive buffer. Non-loopback, ambiguous
+        // reuse-port groups, connected-peer policy and corked datagrams keep
+        // the normal route/interface path.
+        let loopback4 = match (endpoint.addr, local_addr) {
+            (IpAddress::Ipv4(dst4), Some(IpAddress::Ipv4(src4)))
+                if dst4.octets()[0] == 127 && src4.octets()[0] == 127 =>
+            {
+                Some((dst4, src4))
+            }
+            _ => None,
+        };
+        if cork_guard.is_none()
+            && let Some((dst4, src4)) = loopback4
+        {
+            self.track_egress_ip_tos(local_addr, endpoint);
+            let tos = self.general.ip_tos();
+            let local_port = self.local_addr.lock().map_or(0, |entry| entry.port);
+            let metadata = UdpMetadata {
+                endpoint: IpEndpoint {
+                    addr: IpAddress::Ipv4(src4),
+                    port: local_port,
+                },
+                local_address: Some(IpAddress::Ipv4(dst4)),
+                // A zero TOS byte is still observable through IP_RECVTOS.
+                meta: packet_meta_for_traffic_class(ReceivedTrafficClass::Ipv4(tos)),
+            };
+            // Binding lookup, socket-set access and enqueue happen under one
+            // wrapper lock, so a concurrent close/rebind cannot replace the
+            // receiver between lookup and delivery.
+            let delivered = SOCKET_SET.with_unique_udp_loopback::<smol::Socket, _, _>(
+                endpoint.addr,
+                endpoint.port,
+                |socket| {
+                    socket.loopback_enqueue_with(payload_len, metadata, |buf| {
+                        buf.copy_from_slice(&staged)
+                    })
+                },
+            );
+            if delivered == Some(true) {
+                crate::router::account_loopback_fastpath(payload_len);
+                *cork_guard = None;
+                return Ok(payload_len);
+            }
+        }
+        request_poll();
         let result = self.with_smol_socket(|socket| {
             if !socket.is_open() {
                 // not connected
@@ -608,24 +687,6 @@ impl SocketOps for UdpSocket {
                 Err(NetError::WouldBlock)
             } else {
                 self.track_egress_ip_tos(local_addr, endpoint);
-                // UDP allows zero-length payloads (IP header + UDP header only).
-                if payload_len == 0 {
-                    socket
-                        .send(
-                            0,
-                            UdpMetadata {
-                                endpoint,
-                                local_address: local_addr,
-                                meta: PacketMeta::default(),
-                            },
-                        )
-                        .map_err(|e| match e {
-                            smol::SendError::BufferFull => NetError::WouldBlock,
-                            smol::SendError::Unaddressable => NetError::ConnectionRefused,
-                        })?;
-                    *cork_guard = None;
-                    return Ok(0);
-                }
                 let buf = socket
                     .send(
                         payload_len,
@@ -639,18 +700,9 @@ impl SocketOps for UdpSocket {
                         smol::SendError::BufferFull => NetError::WouldBlock,
                         smol::SendError::Unaddressable => NetError::ConnectionRefused,
                     })?;
-                let mut total_written = 0;
-                let mut cur_read = 0;
-                if let Some(ref c) = *cork_guard {
-                    let n = c.buf.len().min(buf.len());
-                    buf[..n].copy_from_slice(&c.buf[..n]);
-                    total_written += n;
-                }
-                if total_written < buf.len() {
-                    cur_read = src.read(&mut buf[total_written..])?;
-                    total_written += cur_read;
-                }
-                assert_eq!(total_written, buf.len());
+                // The payload was fully staged above; committing it is only a
+                // copy and cannot leave a partial datagram behind.
+                buf.copy_from_slice(&staged);
                 // Success — clear cork state.
                 *cork_guard = None;
                 // Return only bytes consumed from the *current* user buffer.
@@ -677,7 +729,7 @@ impl SocketOps for UdpSocket {
         };
 
         request_poll();
-        self.with_smol_socket(|socket| {
+        let mut receive = |socket: &mut smol::Socket| {
             if !socket.can_recv() {
                 // Linux dequeues datagrams before considering SHUT_RD. Its
                 // empty-queue EOF path is reached only by blocking receives;
@@ -762,6 +814,12 @@ impl SocketOps for UdpSocket {
                     }
                 }
             }
+        };
+        self.with_smol_socket(|socket| {
+            let result = receive(socket);
+            // The payload borrow must end before shrinking the ring.
+            socket.reclaim_receive_buffer();
+            result
         })
     }
 
@@ -920,3 +978,8 @@ fn max_payload_len(remote: IpAddress) -> usize {
     };
     protocol_limit.min(UDP_TX_BUF_LEN)
 }
+
+#[cfg(all(test, feature = "host-test"))]
+mod rcvbuf_tests;
+#[cfg(all(test, feature = "host-test"))]
+mod send_tests;

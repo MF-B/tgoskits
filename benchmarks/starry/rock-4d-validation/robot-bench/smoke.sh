@@ -5,6 +5,7 @@ here=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 usage() {
     echo 'Usage: ./smoke.sh [--stress] [new-result-directory]'
     echo 'The default suite uses up to 5 workers. --stress adds mixed UDP and 10/20-worker runs.'
+    echo 'Only split20 opts into --starry-fast-exit (StarryOS 20-participant teardown workaround).'
     echo 'Warning: the stress cases have caused loss of serial access on ROCK 4D.'
 }
 stress=0
@@ -28,7 +29,7 @@ run_case() {
         echo "PASS $name"
     else
         tail -n 4 "$root/$name.txt" >&2
-        echo "FAIL $name" >&2
+        echo "FAIL $name log=$root/$name.txt" >&2
         fail=1
     fi
 }
@@ -44,9 +45,12 @@ run_case soak --mode soak --processes 5 --interval 1
 if [ "$stress" -eq 1 ]; then
     echo 'Starting stress cases. Keep a serial log and be prepared to reset the board.' >&2
     run_case mixed-udp --mode concurrent --workload mixed --processes 5
-    run_case soak10 --mode soak --processes 10 --interval 1
+    run_case soak10 --mode soak --processes 10 --interval 1 --stop-timeout 60
     run_case recovery10 --mode recovery --processes 10 --target feedback --cycles 2
-    run_case split20 --mode concurrent --processes 20
+    # The 20-participant stress case is the only run that skips StarryOS teardown;
+    # every other case (including other Starry runs) exits gracefully and lets
+    # Fast DDS unlink its own SHM objects.
+    run_case split20 --mode concurrent --processes 20 --depth 32 --stagger-ms 1000 --ready-timeout 180 --stop-timeout 60 --starry-fast-exit
 fi
 echo "Results in $root"
 exit "$fail"

@@ -13,12 +13,27 @@
 //! constants. If a value is raised, consider the total cost across all sockets,
 //! not only the cost of one queue.
 
+/// Link MTU assumed for physical Ethernet devices.
 pub const STANDARD_MTU: usize = 1500;
+
+/// Largest IP packet accepted by the smoltcp-facing `Router` device.
+///
+/// The single smoltcp `Interface` needs one MTU for all destinations.  Using a
+/// jumbo value here lets local loopback carry large UDP datagrams without IP
+/// fragmentation; the router fragments IPv4 unicast before physical egress and
+/// `DeviceHandle` still enforces [`STANDARD_MTU`] on physical devices.
+pub const ROUTER_MTU: usize = 65535;
 
 pub const TCP_RX_BUF_LEN: usize = 256 * 1024;
 pub const TCP_TX_BUF_LEN: usize = 256 * 1024;
 pub const UDP_RX_BUF_LEN: usize = 64 * 1024;
-pub const UDP_TX_BUF_LEN: usize = 64 * 1024;
+pub const UDP_TX_BUF_LEN: usize = 1024 * 1024;
+/// Bound the number of datagrams independently of payload, including empty ones.
+pub const UDP_RX_BYTES_PER_PACKET_SLOT: usize = 256;
+/// Local UDP request ceiling before Linux-style doubling (8 MiB effective).
+pub const SO_RCVBUF_REQUEST_MAX: usize = 4 * 1024 * 1024;
+/// Minimum effective UDP receive buffer in bytes.
+pub const SO_RCVBUF_MIN: usize = 2_304;
 pub const RAW_RX_BUF_LEN: usize = 64 * 1024;
 pub const RAW_TX_BUF_LEN: usize = 64 * 1024;
 pub const LISTEN_QUEUE_SIZE: usize = 512;

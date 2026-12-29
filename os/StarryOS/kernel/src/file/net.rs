@@ -103,6 +103,25 @@ impl Socket {
     where
         S: Read + IoBuf + ?Sized,
     {
+        if self.inner.is_udp() {
+            // UDP's only socket lock is `ax_sync::Mutex` (sleepable), so a
+            // user page fault while copying cannot deadlock an IRQ-safe lock.
+            // Avoid the extra kernel staging allocation/copy for this path.
+            let policy = self
+                .inner
+                .send_wait_policy(options.flags.contains(SendFlags::DONTWAIT))?;
+            return wait_socket_io(
+                &current_user_task(),
+                self,
+                IoEvents::OUT,
+                policy,
+                StarryError::WouldBlock,
+                || self.inner.try_send(&mut *src, &mut options),
+            );
+        }
+
+        // Some other transports invoke Read callbacks while holding IRQ-safe
+        // spin locks. Copy task memory before crossing that lock boundary.
         let mut staging = allocate_socket_staging(src.remaining())?;
         src.read_exact(&mut staging)?;
         let mut staging = Cursor::new(staging.as_slice());
@@ -119,13 +138,6 @@ impl Socket {
         )
     }
 
-    /// Receives into kernel memory and copies to the task only after ax-net
-    /// releases its transport locks.
-    ///
-    /// A bounded staging buffer avoids allocating an attacker-controlled read
-    /// length. Returning a short stream read is valid, while 64 KiB still
-    /// covers the maximum IP datagram. Datagram `MSG_TRUNC` keeps the transport
-    /// return length even when only the staged prefix is copied.
     pub(crate) fn recv_to_user<D>(
         &self,
         dst: &mut D,
@@ -134,6 +146,20 @@ impl Socket {
     where
         D: Write + IoBufMut + ?Sized,
     {
+        if self.inner.is_udp() {
+            let policy = self
+                .inner
+                .recv_wait_policy(options.flags.contains(RecvFlags::DONTWAIT))?;
+            return wait_socket_io(
+                &current_user_task(),
+                self,
+                IoEvents::IN,
+                policy,
+                StarryError::WouldBlock,
+                || self.inner.try_recv(&mut *dst, &mut options),
+            );
+        }
+
         let capacity = dst.remaining_mut().min(SOCKET_RECEIVE_STAGING_LIMIT);
         let mut buffer = allocate_socket_staging(capacity)?;
         let mut staging = Cursor::new(buffer.as_mut_slice());

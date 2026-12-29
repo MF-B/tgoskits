@@ -414,6 +414,17 @@ pub enum Socket {
     Vsock(Box<VsockSocket>),
 }
 
+impl Socket {
+    /// Returns whether this endpoint uses the sleepable UDP socket lock.
+    ///
+    /// Callers may use direct user-buffer I/O for UDP because `UdpSocket`
+    /// never invokes the buffer callback under an IRQ-safe spin lock. Other
+    /// transports retain the kernel staging path.
+    pub fn is_udp(&self) -> bool {
+        matches!(self, Socket::Udp(_))
+    }
+}
+
 impl From<UdpSocket> for Socket {
     fn from(socket: UdpSocket) -> Self {
         Self::Udp(Box::new(socket))

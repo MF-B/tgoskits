@@ -11,7 +11,7 @@ target_compile_options(robot-worker PRIVATE -Wall -Wextra -Wpedantic)
 ament_target_dependencies(robot-worker rclcpp std_msgs)
 
 install(TARGETS robot-worker RUNTIME DESTINATION .)
-install(PROGRAMS robot-bench smoke.sh DESTINATION .)
+install(PROGRAMS robot-bench smoke.sh matrix.py DESTINATION .)
 install(FILES bench.py workload.py telemetry.py verify.py DESTINATION .)
 
 include(CTest)
