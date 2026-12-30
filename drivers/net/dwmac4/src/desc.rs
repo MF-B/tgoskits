@@ -1,3 +1,5 @@
+use rdif_eth::TxChecksumOffload;
+
 /// Normal TX/RX descriptor for DWMAC 4.x/5.x ring mode (16 bytes, little-endian).
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -17,6 +19,12 @@ pub const TDES2_INTERRUPT_ON_COMPLETION: u32 = 1 << 31;
 // TX TDES3 read/write-back format
 pub const TDES3_PACKET_SIZE_MASK: u32 = 0x7fff;
 pub const TDES3_ERROR_SUMMARY: u32 = 1 << 15;
+pub const TDES3_CIC_SHIFT: u32 = 16;
+pub const TDES3_CIC_MASK: u32 = 0x3 << TDES3_CIC_SHIFT;
+pub const TDES3_CIC_DISABLED: u32 = 0;
+pub const TDES3_CIC_IP_HEADER: u32 = 1 << TDES3_CIC_SHIFT;
+pub const TDES3_CIC_IP_AND_PAYLOAD: u32 = 2 << TDES3_CIC_SHIFT;
+pub const TDES3_CIC_FULL: u32 = 3 << TDES3_CIC_SHIFT;
 pub const TDES3_LAST_DESCRIPTOR: u32 = 1 << 28;
 pub const TDES3_FIRST_DESCRIPTOR: u32 = 1 << 29;
 pub const TDES3_OWN: u32 = 1 << 31;
@@ -44,21 +52,39 @@ impl DmaDesc {
     }
 
     pub fn new_tx_cpu(bus_addr: u64, len: usize, interrupt_on_completion: bool) -> Self {
+        Self::new_tx_cpu_with_checksum(bus_addr, len, interrupt_on_completion, None)
+    }
+
+    pub fn new_tx_cpu_with_checksum(
+        bus_addr: u64,
+        len: usize,
+        interrupt_on_completion: bool,
+        checksum: Option<TxChecksumOffload>,
+    ) -> Self {
         let len_u32 = (len as u32) & TDES2_BUFFER1_SIZE_MASK;
         let des2 = if interrupt_on_completion {
             len_u32 | TDES2_INTERRUPT_ON_COMPLETION
         } else {
             len_u32
         };
-        let des3 = ((len as u32) & TDES3_PACKET_SIZE_MASK)
+        let mut des3 = ((len as u32) & TDES3_PACKET_SIZE_MASK)
             | TDES3_FIRST_DESCRIPTOR
             | TDES3_LAST_DESCRIPTOR;
+        if checksum.is_some() {
+            des3 |= TDES3_CIC_FULL;
+        }
         Self {
             des0: (bus_addr as u32).to_le(),
             des1: ((bus_addr >> 32) as u32).to_le(),
             des2: des2.to_le(),
             des3: des3.to_le(),
         }
+    }
+
+    pub const fn with_tx_ioc(mut self) -> Self {
+        let raw = u32::from_le(self.des2) | TDES2_INTERRUPT_ON_COMPLETION;
+        self.des2 = raw.to_le();
+        self
     }
 
     pub const fn with_tx_own(mut self) -> Self {

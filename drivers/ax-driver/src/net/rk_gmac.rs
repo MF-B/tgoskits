@@ -2,7 +2,7 @@ use alloc::{format, sync::Arc};
 use core::time::Duration;
 
 use dwmac4::{
-    AxiConfig, Dwmac4, Dwmac4Config, PhyMode, PlatformMacHook, is_valid_mac,
+    AxiConfig, CoalesceConfig, Dwmac4, Dwmac4Config, PhyMode, PlatformMacHook, is_valid_mac,
     regs::{DWMAC4_MIN_MMIO_SIZE, GMAC_ADDR0_HIGH, GMAC_ADDR0_LOW},
 };
 use fdt_edit::{Fdt, NodeType, Phandle};
@@ -226,6 +226,7 @@ fn probe(probe: ProbeFdt<'_>) -> Result<(), OnProbeError> {
             csr_clk_hz: pclk_hz,
             stmmac_clk_hz: STMMACETH_RATE_HZ as u32,
             axi,
+            coalesce: CoalesceConfig::default(),
             platform_hook: Some(hook),
         },
     )

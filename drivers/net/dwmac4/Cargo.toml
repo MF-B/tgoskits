@@ -9,6 +9,10 @@ categories = ["embedded", "hardware-support", "no-std"]
 keywords = ["dwmac4", "eqos", "stmmac", "ethernet", "driver"]
 description = "Portable no_std Synopsys DesignWare Ethernet QoS (DWMAC 4.x/5.x) driver"
 
+[features]
+default = []
+tx-csum-selftest = []
+
 [dependencies]
 ax-sync.workspace = true
 dma-api.workspace = true

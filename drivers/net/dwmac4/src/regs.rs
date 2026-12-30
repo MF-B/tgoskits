@@ -1,6 +1,6 @@
 use core::{
     ptr::NonNull,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use mmio_api::MmioRaw;
@@ -99,6 +99,9 @@ pub const GMAC_INT_TSI: u32 = 1 << 12;
 // ---- GMAC_PHYIF_CONTROL_STATUS ----
 pub const GMAC_PHYIF_CTRLSTATUS_LNKSTS: u32 = 1 << 19;
 
+// ---- GMAC_HW_FEATURE0 ----
+pub const GMAC_HW_FEAT_TXCOSEL: u32 = 1 << 14;
+
 // ---- GMAC_HW_FEATURE1 ----
 pub const GMAC_HW_ADDR64_SHIFT: u32 = 14;
 pub const GMAC_HW_ADDR64_MASK: u32 = 0x3 << GMAC_HW_ADDR64_SHIFT;
@@ -156,6 +159,10 @@ pub const DMA_CONTROL_SR: u32 = 1 << 0;
 pub const DMA_RBSZ_SHIFT: u32 = 1;
 pub const DMA_RBSZ_MASK: u32 = 0x3fff << DMA_RBSZ_SHIFT;
 pub const DMA_CHAN_RX_CTRL_RXPBL_SHIFT: u32 = 16;
+
+// ---- DMA_CHAN0_RX_WATCHDOG ----
+pub const DMA_CHAN_RX_WATCHDOG_RWT_MASK: u32 = 0xff;
+pub const DMA_CHAN_RX_WATCHDOG_CLK_DIV: u64 = 256;
 
 // DWMAC 4.10a+ / 4.20a interrupt bits
 pub const DMA_CHAN_INTR_ENA_TIE: u32 = 1 << 0;
@@ -307,11 +314,27 @@ pub fn irq_mask_for_version(version: u32) -> u32 {
     }
 }
 
+/// Convert a receive interrupt watchdog timeout in microseconds to DWMAC4 `RWT` ticks
+/// (256-cycle units with `RWTU = 0`, matching Linux `stmmac_usec2riwt`).
+///
+/// Returns `0` when disabled (`usec == 0` or `clk_hz == 0`), otherwise clamps to `1..=255`
+/// so a non-zero microsecond target never silently disables the hardware watchdog.
+pub fn usec_to_riwt(usec: u32, clk_hz: u32) -> u8 {
+    if usec == 0 || clk_hz == 0 {
+        return 0;
+    }
+    let ticks = u64::from(usec).saturating_mul(u64::from(clk_hz))
+        / (DMA_CHAN_RX_WATCHDOG_CLK_DIV * 1_000_000);
+    ticks.clamp(1, u64::from(DMA_CHAN_RX_WATCHDOG_RWT_MASK)) as u8
+}
+
 /// Shared interrupt/link/MAC state touched atomically or under lock by task endpoints.
 pub struct SharedIrqMask {
     pub irq_ena_val: u32,
     pub link_up: AtomicBool,
     pub irq_masked: AtomicBool,
+    pub rx_started: AtomicBool,
+    pub rx_reclaim_idx: AtomicUsize,
 }
 
 impl SharedIrqMask {
@@ -320,6 +343,8 @@ impl SharedIrqMask {
             irq_ena_val,
             link_up: AtomicBool::new(initial_link_up),
             irq_masked: AtomicBool::new(true),
+            rx_started: AtomicBool::new(false),
+            rx_reclaim_idx: AtomicUsize::new(0),
         }
     }
 

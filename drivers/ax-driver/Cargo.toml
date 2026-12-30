@@ -46,6 +46,7 @@ fxmac = ["net", "dep:fxmac_rs"]
 intel-net = ["net", "pci", "dep:eth-intel"]
 realtek-rtl8125 = ["net", "pci", "dep:realtek-rtl8125"]
 rk-gmac = ["net", "rockchip-pm", "rockchip-soc", "dep:dwmac4"]
+dwmac4-tx-csum-selftest = ["rk-gmac", "dwmac4/tx-csum-selftest"]
 aic8800-wifi = [
     "net",
     "dep:aic8800",
