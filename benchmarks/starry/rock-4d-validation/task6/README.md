@@ -1,6 +1,6 @@
 # ROCK 4D UVC 重开与热插拔恢复
 
-本目录验证 RK3576 上的 ChenlongOS 能否在重新打开、物理拔插和取流中断后交付新画面。已同步 `rk3576/integration` 的 `a4dbc4460`，包含 [#11](https://github.com/MF-B/tgoskits/pull/11) 的根端口与 EP0 清理和 [#56](https://github.com/MF-B/tgoskits/pull/56) 的断开通知修复。第 4 节记录合并前的实板结果。
+本目录验证 RK3576 上的 ChenlongOS 能否在重新打开、物理拔插和取流中断后交付新画面。离线工具随 `rk3576/integration` 维护，当前集成基线为 `3e46161a`，包含 [#11](https://github.com/MF-B/tgoskits/pull/11)、[#40](https://github.com/MF-B/tgoskits/pull/40) 和 [#56](https://github.com/MF-B/tgoskits/pull/56) 的 USB 生命周期修改。第 4 节记录的实板结果保留各自实际运行的内核提交，不能直接视为当前基线的实板结果。
 
 ## 1. 证据范围
 
@@ -49,7 +49,7 @@
 
 ### 1.2 本地复核
 
-进入本目录执行以下命令。`build.sh` 使用 `aarch64-linux-gnu-gcc`、仓库内 ARM64 TurboJPEG、Cargo 缓存中的 `libusb1-sys 0.7.0` 和 `norm-uvc-src 0.3.0-nc`。可分别用 `JPEG_DIR`、`US` 和 `UV` 指定依赖目录。`test_reopen.py` 还需要 Pillow 和 `qemu-aarch64`。
+进入本目录执行以下命令。`build.sh` 默认使用 `aarch64-linux-gnu-gcc`、仓库内 ARM64 TurboJPEG、Cargo 缓存中的 `libusb1-sys 0.7.0` 和 `norm-uvc-src 0.3.0-nc`。如果交叉编译器使用其他命令名，可通过 `AARCH64_CC` 同时指定 `build.sh` 和 `test_reopen.py` 使用的编译器。可分别用 `JPEG_DIR`、`US` 和 `UV` 指定依赖目录。`test_reopen.py` 还需要 Pillow 和 `qemu-aarch64`。
 
 ```sh
 python3 -B verify.py
@@ -58,6 +58,8 @@ python3 -B verify.py --log evidence/dec23/reopen.txt
 python3 -B verify.py --log evidence/dec23/plug.txt
 python3 -B verify.py --compare-fast evidence/dec23/fast.txt
 OUT=/tmp/reopen-arm64 bash build.sh
+AARCH64_CC=/opt/toolchains/bin/aarch64-linux-gnu-gcc OUT=/tmp/reopen-arm64 bash build.sh
+AARCH64_CC=/opt/toolchains/bin/aarch64-linux-gnu-gcc python3 -B -m unittest -v test_reopen test_evidence
 ```
 
 不带参数的 [verify.py](verify.py) 只核对旧表字段、摘要唯一性和换景统计。[本地测试](test_reopen.py) 用合成 JPEG 检验 [frame.h](frame.h) 的完整解码、尺寸、通道和像素差，再用合成日志注入节点残留、进程异常、超时、缺帧和重复画面。这些测试不接触摄像头。
