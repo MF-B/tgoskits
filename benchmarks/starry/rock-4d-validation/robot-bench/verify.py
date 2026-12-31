@@ -8,7 +8,7 @@ import signal
 import sys
 
 from telemetry import delta
-from workload import profile, topology
+from workload import profile, progress_counters, topology
 
 NS = 1_000_000_000
 
@@ -26,11 +26,47 @@ def events(lines):
             raise ValueError(line.decode(errors='replace').strip()[:240])
 
 
-def worker_log(directory, rec, group, cfg):
+class Activity:
+    """Check observed counter changes between ticks inside each interval."""
+
+    def __init__(self, path, intervals, limit):
+        self.path = path
+        self.intervals = iter(intervals)
+        self.limit = limit
+        self.advance()
+
+    def advance(self):
+        self.current = next(self.intervals, None)
+        self.last = None
+        self.progress = {}
+
+    def finish(self):
+        start, end, required = self.current
+        check(self.last is not None and all(key in self.progress and end - self.progress[key] <= self.limit
+                                           for key in required),
+              f'{self.path.name}: missing progress between {start} and {end}')
+        self.advance()
+
+    def tick(self, t, counts):
+        while self.current and t > self.current[1]:
+            self.finish()
+        if not self.current or t < self.current[0]:
+            return
+        start, _, required = self.current
+        for i, counter in required:
+            check(t - self.progress.get((i, counter), start) <= self.limit,
+                  f'{self.path.name}: stalled node {i}')
+            if self.last and counts[i][counter] > self.last[i][counter]:
+                self.progress[i, counter] = t
+        self.last = counts
+
+
+def worker_log(directory, rec, group, cfg, intervals=()):
     path = directory / f"w{rec['slot']}-g{rec['generation']}.log"
-    ready = last = end = None
+    ready = first_progress = last = end = None
     counts = [[0, 0]] * len(group)
     limit = cfg['stall_timeout'] * NS
+    activity = Activity(path, intervals, limit)
     with path.open('rb') as stream:
         for ev in events(stream):
             t = ev['ns']
@@ -44,11 +80,21 @@ def worker_log(directory, rec, group, cfg):
                       (last is not None and 0 < t - last <= limit), f'{path.name}: heartbeat gap')
                 check(len(ev['counts']) == len(group), 'missing node heartbeat')
                 for pair, prev in zip(ev['counts'], counts):
-                    check(len(pair) == 2 and all(a >= b for a, b in zip(pair, prev)), 'counter decreased')
+                    check(len(pair) == 2 and all(type(a) is int and a >= b for a, b in zip(pair, prev)),
+                          'invalid heartbeat counter')
+                activity.tick(t, ev['counts'])
                 last, counts = t, ev['counts']
+                if first_progress is None and all(map(any, counts)):
+                    first_progress = t
             else:
-                check(ev['event'] == 'end' and last and t >= last, 'invalid end event')
+                check(ev['event'] == 'end' and last and t >= max(last, rec['signal_ns']),
+                      f'{path.name}: invalid end event')
                 end = ev
+    while activity.current:
+        activity.finish()
+    if 'spawn_ns' in rec:
+        check(ready == rec['ready_ns'] and first_progress == rec['first_progress_ns'],
+              f'{path.name}: inconsistent discovery or first progress')
     check(ready and last and last >= rec['start_ns'] and rec['signal_ns'] - last <= limit,
           f'{path.name}: incomplete activity')
     check(rec['signal_ns'] <= rec['reaped_ns'] and all(sum(pair) > 0 for pair in counts),
@@ -102,48 +148,60 @@ def links(nodes, results, cfg):
     return edges, violations
 
 
-def resources(path, windows, groups, records):
-    before = ready = measured = after = previous = None
+def resources(path, windows, workers_by_window):
+    before = ready = after = previous = None
     rss, fds, threads, cpu, shm, sockets = [], [], [], [], [], []
-    observations = outages = 0
+    observations = 0
+    expected = 'before'
     with path.open() as stream:
         for line in stream:
             row = json.loads(line)
             t, phase = row['monotonic_ns'], row['phase']
             check(previous is None or t > previous, 'resource clock order')
             previous = t
+            check(phase == expected or (phase == 'running' and expected == 'measured'),
+                  f'unexpected {phase} resource sample, expected {expected}')
             check(not row['missing_pids'], 'a monitored process disappeared')
+            check(row['pids'] == [p['pid'] for p in row['processes']], 'inconsistent process sample')
             if phase == 'before':
-                check(before is None and not row['pids'], 'unexpected baseline')
+                check(not row['pids'], 'unexpected baseline')
                 before = row
+                expected = 'ready'
             elif phase == 'after':
-                check(measured and not row['pids'], 'unexpected residual process')
+                check(not row['pids'] and all(t >= r['reaped_ns'] for r in workers_by_window[-1]),
+                      'unexpected final process sample')
                 after = row
+                expected = None
             elif phase == 'outage':
-                check(len(row['pids']) == len(groups) - 1 and measured, 'survivor count')
-                outages += 1
+                workers = workers_by_window[observations - 1]
+                survivors = sorted(r['pid'] for r in workers if r['reaped_ns'] > t)
+                replacement = next(r for r in workers_by_window[observations]
+                                   if r['generation'] == observations)
+                check(len(survivors) == len(workers) - 1 and row['pids'] == survivors and
+                      t <= replacement.get('spawn_ns', replacement['start_ns']),
+                      'incorrect survivor process set')
+                expected = 'ready'
             else:
-                check(phase in ('ready', 'running', 'measured') and before and after is None,
-                      'invalid resource phase')
-                pids = sorted(r['pid'] for r in records if t <= r['reaped_ns'] and
-                              r['start_ns'] <= windows[observations]['start_ns'])
-                check(row['pids'] == pids and len(pids) == len(groups), 'incorrect process set')
+                workers = workers_by_window[observations]
+                check(row['pids'] == sorted(r['pid'] for r in workers) and
+                      all(t <= r['signal_ns'] for r in workers), 'incorrect process set')
                 if phase == 'ready':
-                    check(t <= windows[observations]['start_ns'], 'late baseline')
+                    check(t <= windows[observations]['start_ns'] and
+                          all(r.get('ready_ns', 0) <= t for r in workers), 'invalid discovery baseline')
                     ready = row
+                    expected = 'measured'
                 if phase == 'measured':
-                    check(ready and t >= windows[observations]['end_ns'], 'short measurement')
-                    measured = row
-                    usage = delta(ready, measured)['cpu_percent']
+                    check(t >= windows[observations]['end_ns'], 'short measurement')
+                    usage = delta(ready, row)['cpu_percent']
                     if usage is not None:
                         cpu.append(usage)
                     observations += 1
+                    expected = 'after' if observations == len(windows) else 'outage'
                 for samples, key in [(rss, 'rss_kib'), (fds, 'fds'), (threads, 'threads'),
                                      (shm, 'shm_count'), (sockets, 'sockets')]:
                     if row[key] is not None:
                         samples.append(row[key])
-    check(before and after and observations == len(windows) and outages == len(windows) - 1,
-          'incomplete resource samples')
+    check(expected is None, 'incomplete resource samples')
     change = delta(before, after)
     shm_created = max(shm) - before['shm_count'] if shm and before['shm_count'] is not None else None
     return dict(peak_rss_kib=max(rss, default=None), peak_fds=max(fds, default=None),
@@ -153,7 +211,7 @@ def resources(path, windows, groups, records):
                 lo_rx_bytes=change['lo_rx_bytes'], lo_tx_bytes=change['lo_tx_bytes'])
 
 
-def audit_round(directory, cfg, nodes, groups):
+def audit_round(directory, cfg, nodes, groups, number=1, version=2):
     run = json.loads((directory / 'processes.json').read_text())
     workers, windows = run['workers'], run['windows']
     faults = cfg['cycles'] if cfg['mode'] == 'recovery' else 0
@@ -162,10 +220,16 @@ def audit_round(directory, cfg, nodes, groups):
     live = dict(enumerate(workers[:n]))
     for i, rec in live.items():
         check(rec['slot'] == i and rec['generation'] == 0, 'invalid initial worker set')
-    summaries = {}
     for rec in workers:
         check(0 <= rec['slot'] < n and rec['pid'] > 0, 'invalid process identity')
-        summaries.update(worker_log(directory, rec, groups[rec['slot']], cfg))
+        check('exit' in rec and 'reaped_ns' in rec and 'cleanup_kill_ns' not in rec,
+              f"pid {rec['pid']}: missing normal reap or forced cleanup")
+        if version == 2:
+            check(0 < rec['spawn_ns'] <= rec['ready_ns'] <= rec.get('first_progress_ns', 0) <= rec['reaped_ns'],
+                  f"pid {rec['pid']}: invalid discovery or missing progress")
+    required = progress_counters(nodes, groups)
+    windows_by_worker = {(r['slot'], r['generation']): [] for r in workers}
+    workers_by_window = []
     rng = random.Random(cfg['seed'])
     restarts = []
     for i, window in enumerate(windows):
@@ -178,13 +242,39 @@ def audit_round(directory, cfg, nodes, groups):
             sig = {'kill': signal.SIGKILL, 'int': signal.SIGINT, 'term': signal.SIGTERM}[cfg['signal']]
             check(old['signal'] == sig and old['reaped_ns'] < start and new['pid'] != old['pid'] and
                   new['slot'] == slot and new['generation'] == i, 'fault injection or replacement')
-            restarts.append(dict(nodes=groups[slot], old_pid=old['pid'], new_pid=new['pid'],
-                                 restart_ms=round((start - old['signal_ns']) / 1e6, 3)))
+            restart = dict(nodes=groups[slot], old_pid=old['pid'], new_pid=new['pid'],
+                           restart_ms=round((start - old['signal_ns']) / 1e6, 3))
+            if version == 2:
+                restart.update(ready_ms=round((new['ready_ns'] - old['signal_ns']) / 1e6, 3),
+                               progress_ms=round((new['first_progress_ns'] - old['signal_ns']) / 1e6, 3))
+                outage = progress_counters(nodes, groups, groups[slot])
+                for j, survivor in live.items():
+                    if j != slot:
+                        key = j, survivor['generation']
+                        windows_by_worker[key].append((old['reaped_ns'] + 1, new['spawn_ns'], outage[j]))
+            restarts.append(restart)
             live[slot] = new
-        for rec in live.values():
+        active = list(live.values())
+        check(len({r['pid'] for r in active}) == n, 'duplicate live pid')
+        workers_by_window.append(active)
+        for rec in active:
+            if rec['generation'] == i:
+                check(rec['start_ns'] == start, 'incorrect worker release time')
             check(rec['start_ns'] <= start < end <= rec['signal_ns'], 'worker did not cover window')
-    check(all(r['exit'] == 0 for r in live.values()), 'unclean final shutdown')
-    usage = resources(directory / 'resources.jsonl', windows, groups, workers)
+            if cfg['mode'] in ('recovery', 'soak'):
+                covered = windows_by_worker[(rec['slot'], rec['generation'])]
+                covered.append((start, end, required[rec['slot']]))
+    stop = signal.SIGTERM if number % 2 == 0 else signal.SIGINT
+    check(all(r['signal'] == stop and r['exit'] == 0 for r in live.values()), 'unclean final shutdown')
+    if version == 2:
+        ordered = sorted(live.values(), key=lambda r: r['signal_ns'])
+        check(all(a['reaped_ns'] <= b['signal_ns'] for a, b in zip(ordered, ordered[1:])),
+              'overlapping worker shutdown')
+    usage = resources(directory / 'resources.jsonl', windows, workers_by_window)
+    summaries = {}
+    for rec in workers:
+        covered = windows_by_worker[(rec['slot'], rec['generation'])]
+        summaries.update(worker_log(directory, rec, groups[rec['slot']], cfg, covered))
     edges, violations = links(nodes, summaries, cfg)
     if cfg['mode'] == 'ipc':
         traffic = usage['lo_rx_bytes']
@@ -207,14 +297,16 @@ def audit(root):
     meta = json.loads((root / 'manifest.json').read_text())
     cfg = meta['config']
     nodes, groups = topology(cfg)
-    check(meta['version'] == 1 and meta['nodes'] == nodes and meta['groups'] == groups, 'topology mismatch')
+    check(meta['version'] in (1, 2) and meta['nodes'] == nodes and meta['groups'] == groups,
+          'unsupported manifest or topology mismatch')
     check(meta['localhost_only'] == '0' and meta['rmw'] == 'rmw_fastrtps_cpp' and
           meta['publication'] == 'SYNCHRONOUS', 'middleware configuration mismatch')
     xml = (root / 'transport.xml').read_bytes()
     check(sha256(xml).hexdigest() == meta['profile_sha256'] and xml.decode() == profile(cfg, len(groups)),
           'transport configuration changed')
     count = cfg['cycles'] if cfg['mode'] == 'restart' else 1
-    rows = [audit_round(root / f'round-{i:04d}', cfg, nodes, groups) for i in range(1, count + 1)]
+    rows = [audit_round(root / f'round-{i:04d}', cfg, nodes, groups, i, meta['version'])
+            for i in range(1, count + 1)]
     status = 'FAIL' if any(r['violations'] for r in rows) else 'PASS'
     return dict(status=status, mode=cfg['mode'], transport=cfg['transport'], rounds=rows)
 
@@ -224,6 +316,8 @@ if __name__ == '__main__':
     parser.add_argument('directory', type=Path)
     path = parser.parse_args().directory
     try:
+        if not (path / 'summary.json').is_file():
+            sys.exit(f'INCOMPLETE {path}: missing summary.json')
         actual = audit(path)
         check(actual == json.loads((path / 'summary.json').read_text()), 'summary mismatch')
         check(actual['status'] == 'PASS', 'benchmark reported a failed measurement')

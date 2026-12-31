@@ -46,6 +46,19 @@ def topology(config):
     return nodes, groups
 
 
+def progress_counters(nodes, groups, missing=()):
+    """Select (node index, sent/received index) for intact paths in each group."""
+    # topology() defines producers before consumers. A downstream stage can
+    # legitimately stop when any of its inputs disappears with a worker.
+    blocked = set(missing)
+    for name, node in nodes.items():
+        if blocked.intersection(node['inputs']):
+            blocked.add(name)
+    return [[(j, k) for j, name in enumerate(group) if name not in blocked
+             for k, field in enumerate(('size', 'inputs')) if nodes[name][field]]
+            for group in groups]
+
+
 def specs(nodes, names):
     readers = Counter(src for item in nodes.values() for src in item['inputs'])
     result = []

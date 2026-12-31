@@ -76,6 +76,8 @@ cmake --install build --prefix "$PWD/build/run"
 
 `--duration` 的单位为秒。`restart` 每轮运行一个窗口，`recovery` 先运行一个基线窗口，每次注入后再运行一个窗口。`--stagger-ms` 默认为 150，设为 0 可取消启动间隔。`--ready-timeout` 只限制发现等待，无法替代主机对串口的独立监控。
 
+`Round.run()` 在测量结束后逐个发送停止信号，等 `Worker.reap()` 收到退出状态再停止下一个进程。整组共用 `--stop-timeout` 的时间预算，默认 12 秒。工作进程的 `end` 事件出现在执行器停止后，此时 ROS 2 对象析构和进程退出仍可能阻塞。排查时将串口的 `MEASURED`、`STOP`、`REAP` 与同一 PID 对应的工作进程日志一起核对。失败后的强制清理会记录 `cleanup_kill_ns`，不能计入正常退出。
+
 ### 压力用例与已知现象
 
 `./smoke.sh --stress stress-results` 会在默认短测后追加 UDP 混合负载、10 进程持续运行、10 进程故障恢复及 20 进程并发。排查失联时建议分开运行并从主机记录串口输出。
@@ -91,6 +93,23 @@ cmake --install build --prefix "$PWD/build/run"
 - 20 进程约 22 秒后全部就绪并开始收发，随后失去串口响应。10 进程恢复用例中，两次新建的反馈进程各收到 35 帧，末次测量与退出记录缺失。两项均未完成。
 - 10 进程 SHM 短测退出后观察到两个 Fast DDS 端口文件。需要分开检查进程回收与共享内存对象的生命周期。
 
+### 多轮验证
+
+在同一块板上运行 Linux 和 StarryOS 时，两边使用相同的 `robot-worker`、ROS 2 运行库、传输和负载，分别保存结果。先固定 10 个节点对照 1、5、10 个进程，再对照 20 个节点的 `--layout composed` 和 `--layout processes`。保持其他参数不变，分别改变 `--stagger-ms` 或 `--executor`。例如 20 进程默认间隔下若发现超时，保留原记录，另建目录测量 500 ms 间隔下的发现和退出。
+
+```sh
+./robot-bench --mode concurrent --processes 20 --stagger-ms 500 --duration 3 --ready-timeout 30 --output stagger20
+./robot-bench --mode restart --processes 5 --cycles 100 --duration 3 --ready-timeout 23 --output restart100
+./robot-bench --mode recovery --processes 10 --target feedback --signal kill --cycles 100 --duration 3 --ready-timeout 23 --output recovery100
+./robot-bench --mode soak --processes 10 --duration 7200 --interval 10 --ready-timeout 23 --output soak2h
+```
+
+每条命令单独运行，完成后先复制结果并离线复核。长测期间检查各进程心跳中的收发计数、`running` 阶段资源采样和 PID 集合。多轮启停需比较相同阶段的资源水平，并检查 `reaped_ns` 和退出码。退出后的 `after` 样本按空进程组统计，不能单凭其中的零值判断系统资源已全部释放。
+
+在 [#71](https://github.com/MF-B/tgoskits/issues/71) 的同板对照中，用 `v0.1.0` 的启动器在 StarryOS 上运行 10 个进程，即使不注入故障，也出现全部工作进程写出 `end`、父进程等待首个 PID 超时的情况。只改为逐个退出后，10 进程通信、故障恢复和 2 小时长测均通过。完整修复版在 StarryOS 上通过了 100 轮启停和 100 次恢复。
+
+20 进程在 StarryOS 上以 150 ms 间隔启动时仍出现过发现超时。间隔改为 500 ms 后，19 条链路收齐，20 个进程均正常退出。Linux 6.1.84 在两种间隔下均通过，150 ms 间隔下整组退出耗时从约 0.28 秒增至 3.51 秒。以上结果只说明本次实测中错峰启动和逐个退出各自的影响，尚未定位内核或 DDS 内部的具体阻塞点。
+
 ## 复核结果
 
 `./robot-bench verify 结果目录` 只依赖 Python 标准库，可在主机复核实板数据。成功返回 0。默认允许丢包率为 0，超出阈值、缺失必要日志或退出异常都会返回非零。若没有 `summary.json`，请保留已有文件和串口日志，标为未完成。复核失败或中断的历史样本时，预期返回非零。
@@ -102,6 +121,10 @@ cmake --install build --prefix "$PWD/build/run"
 | `round-*/processes.json`、`round-*/resources.jsonl` | 检查测量窗口、信号、PID、退出状态及资源采样 |
 | `summary.json` | 逐链路汇总和失败原因 |
 
-请同时报告目标频率、实际发布频率和接收频率。丢失率以发布端实际发送数为分母。延迟从发布端构造帧前计至订阅回调入口，包含填充和传输开销，P95、P99 由固定大小的直方图估算。恢复时各代进程的计数范围不同，不用最终计数推算跨故障丢包率。`restart_ms` 从发出信号计到新窗口起点，业务恢复还需要查看新进程收发记录。
+请同时报告目标频率、实际发布频率和接收频率。丢失率以发布端实际发送数为分母。延迟从发布端构造帧前计至订阅回调入口，包含填充和传输开销，P95、P99 由固定大小的直方图估算。恢复时各代进程的计数范围不同，不用最终计数推算跨故障丢包率。
+
+新版 `manifest.json` 的 `version` 为 2。`processes.json` 按进程代次增加 `spawn_ns`、`ready_ns` 和 `first_progress_ns`。恢复记录从故障信号发出时刻起算，`ready_ms` 计到新进程端点匹配，`restart_ms` 计到新窗口起点，`progress_ms` 计到首次观察到该进程中各节点都已发送或接收有效消息的心跳。心跳给出首条消息时间的上界。替换进程在窗口开始前就可能收到存活进程发布的消息。
+
+`verify.py` 对恢复和长测的每个窗口检查各节点应有的发送、接收计数是否增长。第 2 版还核对退出是否重叠，在旧进程回收后、替换进程启动前检查全部存活进程的心跳。`progress_counters()` 按节点依赖选择故障期间仍应收发的节点。例如 10 进程配置终止 `feedback` 后，其余 9 个节点都应继续推进。5 进程配置会同时失去 `estimate`，依赖它的下游可以暂停。第 1 版历史结果没有启动时间戳，也允许同时停止多个进程，复核时无法追加这两项判定。缺少 `summary.json` 时输出 `INCOMPLETE` 并返回非零。
 
 CPU 以一个逻辑核为 100%，RSS 汇总可能重复计算共享页。回环字节数和 `/dev/shm` 文件数是系统级统计。不可用的指标记为 `null`。提交测试记录时请附板卡、系统版本、运行包校验值、完整命令、结果目录和串口日志。短测用于复现，长期稳定性需另行验证。
