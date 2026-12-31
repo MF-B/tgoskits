@@ -74,7 +74,7 @@ fn domain(
 }
 
 fn domains() -> DomainMap {
-    map! {
+    let mut domains = map! {
         NPU     => domain("npu",    0x0, bit!(0),  bit!(0), 0,        0x0, 0,        0,        0,      false),
         NVM     => domain("nvm",    0x0, bit!(6),  0,       bit!(6),  0x4, bit!(2),  bit!(18), bit!(2),false),
         SDGMAC  => domain("sdgmac", 0x0, bit!(7),  0,       bit!(7),  0x4, bit!(1),  bit!(17), 0x6,    false),
@@ -94,5 +94,10 @@ fn domains() -> DomainMap {
         NPU0    => domain("npu0",   0x4, bit!(7),  0,       bit!(23), 0x0, bit!(1),  bit!(1),  0x1a,   false),
         NPU1    => domain("npu1",   0x4, bit!(8),  0,       bit!(24), 0x0, bit!(2),  bit!(2),  0x1c,   false),
         GPU     => domain("gpu",    0x4, bit!(9),  0,       bit!(25), 0x0, bit!(0),  bit!(0),  bit!(0),false),
-    }
+    };
+    // The RK3576 NPU top domain needs to settle before its QoS registers
+    // answer; Linux uses 15 us for this domain. Keep the value in PM domain
+    // metadata so every user of RockchipPM gets the same power-up sequencing.
+    domains.get_mut(&NPUTOP).unwrap().delay_us = 15;
+    domains
 }

@@ -16,6 +16,8 @@ exclude = [
 ]
 
 [dependencies]
+axklib.workspace = true
+mmio-api.workspace = true
 log = "0.4"
 mbarrier = "0.1"
 rdif-base.workspace = true

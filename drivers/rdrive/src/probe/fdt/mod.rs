@@ -541,6 +541,10 @@ impl ClockLine {
         self.with_clock("enable", |clock, id| clock.enable(id))
     }
 
+    pub fn disable(&self) -> Result<(), OnProbeError> {
+        self.with_clock("disable", |clock, id| clock.disable(id))
+    }
+
     pub fn set_rate(&self, rate: u64) -> Result<(), OnProbeError> {
         self.with_clock("set rate", |clock, id| clock.set_rate(id, rate))
     }

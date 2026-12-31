@@ -111,6 +111,8 @@ pub struct RockchipDomainInfo {
     pub ack_mask: i32,
     /// Active wakeup flag
     pub active_wakeup: bool,
+    /// Minimum delay after power-on before domain registers are accessed.
+    pub delay_us: u32,
     /// Power write-enable mask
     pub pwr_w_mask: i32,
     /// Request write-enable mask

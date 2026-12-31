@@ -64,6 +64,12 @@ impl rdif_clk::Interface for ClkDrv {
             .map_err(|_| KError::InvalidArg { name: "clock_id" })
     }
 
+    fn disable(&mut self, id: rdif_clk::ClockId) -> Result<(), KError> {
+        lock_cru(&self.inner)
+            .clk_disable(clock_id(id))
+            .map_err(|_| KError::InvalidArg { name: "clock_id" })
+    }
+
     fn get_rate(&self, id: rdif_clk::ClockId) -> Result<u64, KError> {
         lock_cru(&self.inner)
             .clk_get_rate(clock_id(id))
