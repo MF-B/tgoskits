@@ -74,7 +74,7 @@ cmake --install build --prefix "$PWD/build/run"
 
 基础图有 10 个节点。`--processes` 为 1～20，少于 10 时按顺序轮流分配节点，多于 10 时增加底盘反馈订阅者。`--layout composed` 把同一张图放进一个进程。`--executor multi` 使用两个执行线程。故障注入会终止目标节点所在的整个进程。例如 5 进程时 `feedback` 与 `estimate` 同组，10 进程时 `feedback` 独占一个进程。分组见 `manifest.json` 的 `groups`。
 
-`--duration` 的单位为秒。`restart` 每轮运行一个窗口，`recovery` 先运行一个基线窗口，每次注入后再运行一个窗口。`--stagger-ms` 默认为 150，设为 0 可取消启动间隔。`--ready-timeout` 只限制发现等待，无法替代主机对串口的独立监控。
+`--duration` 的单位为秒。`restart` 每轮运行一个窗口，`recovery` 先运行一个基线窗口，每次注入后再运行一个窗口。20 个独立工作进程的默认启动间隔为 500 ms，其他配置为 150 ms。`--stagger-ms` 可显式覆盖，设为 0 可取消间隔。20 进程的 19 次间隔合计比旧默认值多 6.65 秒。`--ready-timeout` 限制最后一个工作进程启动后的发现等待，无法替代主机对串口的独立监控。
 
 `Round.run()` 在测量结束后逐个发送停止信号，等 `Worker.reap()` 收到退出状态再停止下一个进程。整组共用 `--stop-timeout` 的时间预算，默认 12 秒。工作进程的 `end` 事件出现在执行器停止后，此时 ROS 2 对象析构和进程退出仍可能阻塞。排查时将串口的 `MEASURED`、`STOP`、`REAP` 与同一 PID 对应的工作进程日志一起核对。失败后的强制清理会记录 `cleanup_kill_ns`，不能计入正常退出。
 
@@ -95,7 +95,7 @@ cmake --install build --prefix "$PWD/build/run"
 
 ### 多轮验证
 
-在同一块板上运行 Linux 和 StarryOS 时，两边使用相同的 `robot-worker`、ROS 2 运行库、传输和负载，分别保存结果。先固定 10 个节点对照 1、5、10 个进程，再对照 20 个节点的 `--layout composed` 和 `--layout processes`。保持其他参数不变，分别改变 `--stagger-ms` 或 `--executor`。例如 20 进程默认间隔下若发现超时，保留原记录，另建目录测量 500 ms 间隔下的发现和退出。
+在同一块板上运行 Linux 和 StarryOS 时，两边使用相同的 `robot-worker`、ROS 2 运行库、传输和负载，分别保存结果。先固定 10 个节点对照 1、5、10 个进程，再对照 20 个节点的 `--layout composed` 和 `--layout processes`。保持其他参数不变，分别改变 `--stagger-ms` 或 `--executor`。复现 `v0.1.0` 的 20 进程启动条件需显式指定 `--stagger-ms 150`，该条件曾在进入测量窗口前失联，务必先保存已有结果。
 
 ```sh
 ./robot-bench --mode concurrent --processes 20 --stagger-ms 500 --duration 3 --ready-timeout 30 --output stagger20

@@ -34,7 +34,8 @@ def options(argv):
     parser.add_argument('--output', type=Path, help='new result directory, must not exist')
     parser.add_argument('--max-loss-pct', type=float, help='reject loss above this percentage, default 0 except recovery')
     parser.add_argument('--ready-timeout', type=float, default=45, help='discovery deadline in seconds')
-    parser.add_argument('--stagger-ms', type=int, default=150, help='delay between worker launches, use 0 for simultaneous startup')
+    parser.add_argument('--stagger-ms', type=int, default=argparse.SUPPRESS,
+                        help='delay between launches, 500 ms for 20 workers, 150 otherwise, 0 for simultaneous startup')
     parser.add_argument('--stall-timeout', type=float, default=8, help='executor heartbeat deadline in seconds')
     parser.add_argument('--stop-timeout', type=float, default=12, help='graceful shutdown deadline in seconds')
     parser.add_argument('--interval', type=float, default=2, help='resource sampling period in seconds')
@@ -70,6 +71,9 @@ def options(argv):
                              max_loss_pct=0).items():
         if cfg[key] is None:
             cfg[key] = default
+    if 'stagger_ms' not in cfg:
+        # Avoid overlapping all 20 DDS participants' discovery bursts on ROCK 4D.
+        cfg['stagger_ms'] = 500 if args.processes == 20 and args.layout == 'processes' else 150
     for key, low, high in [('depth', 1, 64), ('subscribers', 1, 3), ('processes', 1, 20),
                            ('cycles', 1, 10000), ('rate', 1, 1000), ('duration', 1, 86400),
                            ('domain', 0, 100), ('max_loss_pct', 0, 100), ('interval', .25, 300),
