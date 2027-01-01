@@ -1,13 +1,16 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import signal
 import tempfile
 import unittest
+from unittest.mock import patch
 from xml.etree import ElementTree
 
-from bench import options
-from verify import events, links, worker_log
+from bench import Round, options
+from verify import audit_round, events, links, worker_log
 from workload import parse_size, profile, specs, topology
 
 
@@ -59,6 +62,49 @@ class WorkloadTests(unittest.TestCase):
             self.assertEqual(addresses, ['127.0.0.1'] * (2 if transport == 'udp' else 0))
 
 
+class SupervisorTests(unittest.TestCase):
+    def test_group_shutdown(self):
+        # Use real signals and waitpid, with a minimal worker speaking the
+        # launcher's ready protocol so this check does not require ROS.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            worker = root / 'robot-worker'
+            worker.write_text("""#!/usr/bin/env python3
+import json, signal, sys, time
+def finish(*_):
+    # A last tick can arrive between the final poll and process exit.
+    print('RB', json.dumps(dict(event='tick', ns=time.monotonic_ns(), counts=[[1, 0]])), flush=True)
+    sys.exit(0)
+signal.signal(signal.SIGINT, finish)
+signal.signal(signal.SIGTERM, finish)
+print('RB', json.dumps(dict(event='ready', ns=time.monotonic_ns())), flush=True)
+sys.stdin.readline()
+signal.pause()
+""")
+            worker.chmod(0o755)
+            cfg = config('restart', '--processes', '2', '--duration', '1', '--stagger-ms', '0')
+            with patch('bench.HERE', root), contextlib.redirect_stdout(io.StringIO()):
+                Round(root, cfg, 1, os.environ.copy(), '/test').run(1)
+            run = json.loads((root / 'round-0001/processes.json').read_text())
+            first, second = run['workers']
+            self.assertLessEqual(first['reaped_ns'], second['signal_ns'])
+            self.assertEqual([first['exit'], second['exit']], [0, 0])
+            for child in run['workers']:
+                self.assertIn('first_progress_ns', child)
+                self.assertLessEqual(child['first_progress_ns'], child['reaped_ns'])
+
+            # A failed launch must still account for children reaped by cleanup.
+            worker.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(17)\n")
+            with patch('bench.HERE', root), contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(RuntimeError, 'exited early'):
+                    Round(root, cfg, 2, os.environ.copy(), '/test').run(2)
+            failed = json.loads((root / 'round-0002/processes.json').read_text())
+            self.assertIn(17, [w.get('exit') for w in failed['workers']])
+            for child in failed['workers']:
+                self.assertIn('reaped_ns', child)
+                self.assertFalse(Path(f"/proc/{child['pid']}").exists())
+
+
 class VerificationTests(unittest.TestCase):
     def test_reader_loss_including_tail(self):
         cfg = config('ipc', '--duration', '2', '--subscribers', '2')
@@ -100,6 +146,84 @@ class VerificationTests(unittest.TestCase):
                 run(rows, exit=-11)
             with self.assertRaises(ValueError):
                 run(rows[:-1])
+            with self.assertRaises(ValueError):
+                run([*rows[:-1], dict(rows[-1], ns=249)])
+
+    def test_recovery_lifecycle(self):
+        cfg = config('recovery', '--target', 'feedback', '--duration', '1')
+        groups = [['source', 'monitor'], ['feedback']]
+        nodes = {'source': dict(size=64, rate=10, inputs=[]),
+                 'monitor': dict(size=0, rate=0, inputs=['source']),
+                 'feedback': dict(size=0, rate=0, inputs=['source'])}
+        unit = 100_000_000
+        windows = [dict(start_ns=a * unit, end_ns=b * unit) for a, b in [(10, 20), (30, 40)]]
+
+        def record(slot, generation, pid, start, sig, stop, reaped):
+            return dict(slot=slot, generation=generation, pid=pid, start_ns=start * unit,
+                        spawn_ns=(25 if generation else 2) * unit,
+                        end_ns=(1 << 63) - 1, signal=sig, signal_ns=stop * unit,
+                        reaped_ns=reaped * unit, exit=-sig if sig == signal.SIGKILL else 0)
+
+        source = record(0, 0, 1, 10, signal.SIGINT, 42, 44)
+        victim = record(1, 0, 2, 10, signal.SIGKILL, 21, 22)
+        replacement = record(1, 1, 3, 30, signal.SIGINT, 45, 47)
+        source.update(ready_ns=3 * unit, first_progress_ns=19 * unit)
+        victim.update(ready_ns=4 * unit, first_progress_ns=19 * unit)
+        replacement.update(ready_ns=26 * unit, first_progress_ns=38 * unit)
+
+        def log(rec, ready, samples, final, stalled=False):
+            rows = [dict(event='ready', ns=ready * unit)]
+            for t, count in samples:
+                received = 4 if stalled and t == 24 else count
+                counts = [[0, count]] if rec['slot'] else [[count, 0], [0, received]]
+                rows.append(dict(event='tick', ns=t * unit, counts=counts))
+            if final:
+                rows.append(dict(event='end', ns=rec['signal_ns'] + unit, nodes=final))
+            path = root / f"w{rec['slot']}-g{rec['generation']}.log"
+            path.write_text(''.join('RB ' + json.dumps(row) + '\n' for row in rows))
+
+        def sample(t, phase, pids):
+            row = dict.fromkeys(('mem_available_kib', 'lo_rx_bytes', 'lo_tx_bytes', 'shm_count',
+                                 'rss_kib', 'threads', 'fds', 'sockets', 'cpu_ticks'))
+            return dict(row, monotonic_ns=t * unit, phase=phase, pids=pids, missing_pids=[],
+                        ticks_per_second=100, processes=[dict(pid=p, start_ticks=p, utime_ticks=0,
+                                                              stime_ticks=0) for p in pids])
+
+        source_ticks = [(10, 0), (19, 2), (20, 3), (23, 4), (24, 5), (30, 5), (38, 7), (40, 8)]
+        published = dict(name='source', sent=8, first_ns=11 * unit, last_ns=39 * unit, inputs={})
+        stats = dict(received=3, bad=0, reordered=0, gaps=0, p95_us=1, p99_us=1, max_us=1,
+                     sum_ns=2000, first_ns=31 * unit, last_ns=39 * unit)
+        samples = [sample(1, 'before', []), sample(7, 'ready', [1, 2]),
+                   sample(20, 'measured', [1, 2]), sample(24, 'outage', [1]),
+                   sample(28, 'ready', [1, 3]), sample(40, 'measured', [1, 3]),
+                   sample(48, 'after', [])]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log(victim, 4, [(10, 0), (19, 2), (20, 3)], None)
+            log(replacement, 26, [(30, 0), (38, 2), (40, 3)],
+                [dict(name='feedback', sent=0, inputs={'source': stats})])
+            monitor = dict(name='monitor', sent=0, inputs={'source': dict(stats, received=8, first_ns=11 * unit)})
+
+            def audit(ticks=source_ticks, rows=samples, final=source, stalled=False):
+                log(source, 3, ticks, [published, monitor], stalled)
+                (root / 'processes.json').write_text(json.dumps(
+                    dict(workers=[final, victim, replacement], windows=windows)))
+                (root / 'resources.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+                return audit_round(root, cfg, nodes, groups)
+
+            result = audit()
+            self.assertEqual(result['reaped'], 3)
+            self.assertEqual(result['recovery'], [dict(nodes=['feedback'], old_pid=2, new_pid=3,
+                                                       ready_ms=500, restart_ms=900, progress_ms=1700)])
+            for damage in [dict(rows=[*samples[:3], sample(24, 'outage', [2]), *samples[4:]]),
+                           dict(rows=[*samples[:4], *samples[5:]]),
+                           dict(final=dict(source, signal=signal.SIGTERM)),
+                           dict(final=dict(source, reaped_ns=46 * unit)),
+                           dict(stalled=True),
+                           dict(ticks=[(t, 4 if t == 24 else n) for t, n in source_ticks]),
+                           dict(ticks=[(t, min(n, 4)) for t, n in source_ticks])]:
+                with self.subTest(damage=damage), self.assertRaises(ValueError):
+                    audit(**damage)
 
 
 if __name__ == '__main__':

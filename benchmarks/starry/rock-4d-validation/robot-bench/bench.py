@@ -12,7 +12,7 @@ import sys
 import time
 
 from telemetry import snapshot
-from workload import parse_size, profile, specs, topology
+from workload import parse_size, profile, progress_counters, specs, topology
 from verify import audit, check, events
 
 HERE = Path(__file__).resolve().parent
@@ -34,7 +34,8 @@ def options(argv):
     parser.add_argument('--output', type=Path, help='new result directory, must not exist')
     parser.add_argument('--max-loss-pct', type=float, help='reject loss above this percentage, default 0 except recovery')
     parser.add_argument('--ready-timeout', type=float, default=45, help='discovery deadline in seconds')
-    parser.add_argument('--stagger-ms', type=int, default=150, help='delay between worker launches, use 0 for simultaneous startup')
+    parser.add_argument('--stagger-ms', type=int, default=argparse.SUPPRESS,
+                        help='delay between launches, 500 ms for 20 workers, 150 otherwise, 0 for simultaneous startup')
     parser.add_argument('--stall-timeout', type=float, default=8, help='executor heartbeat deadline in seconds')
     parser.add_argument('--stop-timeout', type=float, default=12, help='graceful shutdown deadline in seconds')
     parser.add_argument('--interval', type=float, default=2, help='resource sampling period in seconds')
@@ -70,6 +71,9 @@ def options(argv):
                              max_loss_pct=0).items():
         if cfg[key] is None:
             cfg[key] = default
+    if 'stagger_ms' not in cfg:
+        # Avoid overlapping all 20 DDS participants' discovery bursts on ROCK 4D.
+        cfg['stagger_ms'] = 500 if args.processes == 20 and args.layout == 'processes' else 150
     for key, low, high in [('depth', 1, 64), ('subscribers', 1, 3), ('processes', 1, 20),
                            ('cycles', 1, 10000), ('rate', 1, 1000), ('duration', 1, 86400),
                            ('domain', 0, 100), ('max_loss_pct', 0, 100), ('interval', .25, 300),
@@ -97,11 +101,12 @@ class Worker:
         self.pending = b''
         with self.path.open('xb') as log:
             self.reader = self.path.open('rb', buffering=0)
+            spawn = now()
             self.proc = subprocess.Popen(command, env=env, stdin=subprocess.PIPE,
                                          stdout=log, stderr=subprocess.STDOUT)
-        self.record = dict(slot=slot, generation=generation, pid=self.proc.pid)
+        self.record = dict(slot=slot, generation=generation, pid=self.proc.pid, spawn_ns=spawn)
 
-    def update(self):
+    def read_events(self):
         # A partial final line is retried on the next iteration. No assumption
         # about the order in which stdout and stderr become readable.
         chunk = self.reader.read(65536)
@@ -114,10 +119,11 @@ class Worker:
             for row in events(lines):
                 if row['event'] == 'ready':
                     self.ready = row['ns']
+                    self.record['ready_ns'] = self.ready
                 elif row['event'] == 'tick':
                     self.tick = row
-        if self.proc.poll() is not None:
-            raise RuntimeError(f'{self.path.name} exited early ({self.proc.returncode})')
+                    if 'first_progress_ns' not in self.record and all(map(any, row['counts'])):
+                        self.record['first_progress_ns'] = row['ns']
 
     def release(self, start, end):
         self.record.update(start_ns=start, end_ns=end)
@@ -128,11 +134,15 @@ class Worker:
         check(self.proc.poll() is None, f'unexpected exit: {self.path.name}')
         self.record.update(signal=int(sig), signal_ns=now())
         self.proc.send_signal(sig)
+        print(f"STOP pid={self.proc.pid} signal={sig.name} ns={self.record['signal_ns']}", flush=True)
 
     def reap(self, limit):
-        rc = self.proc.wait(timeout=max(.05, (limit - now()) / NS))
-        self.reader.close()
+        rc = self.proc.wait(timeout=max(0, (limit - now()) / NS))
         self.record.update(exit=rc, reaped_ns=now())
+        print(f"REAP pid={self.proc.pid} exit={rc} ns={self.record['reaped_ns']}", flush=True)
+        # Capture ticks flushed between the last poll and exit.
+        self.read_events()
+        self.reader.close()
         expected = -signal.SIGKILL if self.record['signal'] == signal.SIGKILL else 0
         check(rc == expected, f'{self.path.name} exit {rc}, expected {expected}')
 
@@ -157,6 +167,8 @@ class Round:
         child = Worker(self.directory, args, self.env, slot, generation)
         self.active[slot] = child
         self.records.append(child.record)
+        print(f"SPAWN slot={slot} generation={generation} pid={child.proc.pid} "
+              f"ns={child.record['spawn_ns']}", flush=True)
 
     def sample(self, phase):
         row = snapshot([c.proc.pid for c in self.active.values()])
@@ -167,7 +179,10 @@ class Round:
 
     def pump(self):
         for child in self.active.values():
-            child.update()
+            child.read_events()
+            rc = child.proc.poll()
+            if rc is not None:
+                raise RuntimeError(f'{child.path.name} exited early ({rc})')
             if 'start_ns' in child.record:
                 heartbeat = child.tick['ns'] if child.tick else child.record['start_ns']
                 check(now() - heartbeat < self.cfg['stall_timeout'] * NS,
@@ -197,7 +212,8 @@ class Round:
         baseline = {slot: c.tick['counts'] if c.tick else [[0, 0]] * len(self.groups[slot])
                     for slot, c in self.active.items()}
         self.windows.append(dict(start_ns=start, end_ns=end))
-        print(f'WINDOW {index} ready={len(self.active)} duration={self.cfg["duration"]}s', flush=True)
+        print(f'WINDOW {index} ready={len(self.active)} duration={self.cfg["duration"]}s '
+              f'start_ns={start} end_ns={end}', flush=True)
         self.next_report = start + 15 * NS
         last = {(i, j): (sum(pair), start) for i, counts in baseline.items() for j, pair in enumerate(counts)}
         while now() < end:
@@ -219,6 +235,7 @@ class Round:
                 self.next_report += 15 * NS
             time.sleep(.05)
         self.sample('measured')
+        print(f'MEASURED window={index} ns={now()}', flush=True)
         if recovery:
             # Verify actual messages on every stage before cutting another worker.
             def moving():
@@ -240,26 +257,41 @@ class Round:
         victim.stop(sig)
         victim.reap(now() + self.cfg['stop_timeout'] * NS)
         del self.active[slot]
-        # At least one periodic source is outside every possible victim group.
-        # Check fresh publications as well as executor activity during the outage.
-        def surviving_sent():
-            return sum(c.tick['counts'][j][0] for i, c in self.active.items()
-                       for j, name in enumerate(self.groups[i]) if self.nodes[name]['rate'])
-        sent = surviving_sent()
-        self.wait(lambda: all(c.tick and c.tick['ns'] > victim.record['reaped_ns']
-                              for c in self.active.values()) and surviving_sent() > sent,
-                  self.cfg['stall_timeout'], 'survivors stopped reporting or publishing')
+        # Both observations must be strictly after reap. Traffic before the
+        # fault cannot demonstrate progress while the victim is absent.
+        required = progress_counters(self.nodes, self.groups, self.groups[slot])
+        counters = [(c, j, k) for i, c in self.active.items() for j, k in required[i]]
+        baseline = []
+
+        def advancing():
+            if not all(c.tick and c.tick['ns'] > victim.record['reaped_ns']
+                       for c in self.active.values()):
+                return False
+            if not baseline:
+                baseline.extend(c.tick['counts'][j][k] for c, j, k in counters)
+                return False
+            return all(c.tick['counts'][j][k] > old for (c, j, k), old in zip(counters, baseline))
+
+        self.wait(advancing, self.cfg['stall_timeout'], 'survivors stopped reporting or passing messages')
         self.sample('outage')
         self.spawn(slot, index)
 
     def cleanup(self):
         for c in self.active.values():
             if c.proc.poll() is None:
+                c.record['cleanup_kill_ns'] = now()
                 c.proc.kill()
+        limit = now() + 5 * NS
         for c in self.active.values():
-            c.proc.wait(timeout=5)
             c.reader.close()
             c.proc.stdin.close()
+            if 'reaped_ns' not in c.record:
+                try:
+                    rc = c.proc.wait(timeout=max(0, (limit - now()) / NS))
+                except subprocess.TimeoutExpired:
+                    print(f'UNREAPED pid={c.proc.pid}', file=sys.stderr, flush=True)
+                    continue
+                c.record.update(exit=rc, reaped_ns=now())
 
     def run(self, number):
         with (self.directory / 'resources.jsonl').open('x') as self.samples:
@@ -276,18 +308,21 @@ class Round:
                     for i in range(1, self.cfg['cycles'] + 1):
                         self.inject(i, rng)
                         self.window(i)
+                # Tear down one DDS participant at a time, keeping a single
+                # deadline for the entire group, including the last worker.
                 limit = now() + self.cfg['stop_timeout'] * NS
                 for c in self.active.values():
                     c.stop(signal.SIGTERM if number % 2 == 0 else signal.SIGINT)
-                for c in self.active.values():
                     c.reap(limit)
                 self.active.clear()
                 self.sample('after')
                 leaked = [r['pid'] for r in self.records if Path(f"/proc/{r['pid']}").is_dir()]
                 check(not leaked, f'worker pid still present after wait: {leaked}')
             finally:
-                self.cleanup()
-                save(self.directory / 'processes.json', dict(workers=self.records, windows=self.windows))
+                try:
+                    self.cleanup()
+                finally:
+                    save(self.directory / 'processes.json', dict(workers=self.records, windows=self.windows))
 
 
 def main(argv):
@@ -309,7 +344,7 @@ def main(argv):
                RMW_IMPLEMENTATION='rmw_fastrtps_cpp', RMW_FASTRTPS_PUBLICATION_MODE='SYNCHRONOUS',
                FASTRTPS_DEFAULT_PROFILES_FILE=str(xml), FASTDDS_DEFAULT_PROFILES_FILE=str(xml),
                ROS_LOG_DIR=str(root / 'ros'), RCUTILS_COLORIZED_OUTPUT='0')
-    save(root / 'manifest.json', dict(version=1, run_id=run_id, config=cfg, groups=groups, nodes=nodes,
+    save(root / 'manifest.json', dict(version=2, run_id=run_id, config=cfg, groups=groups, nodes=nodes,
          host=list(os.uname()), worker_sha256=sha256(worker.read_bytes()).hexdigest(),
          localhost_only=env['ROS_LOCALHOST_ONLY'], publication=env['RMW_FASTRTPS_PUBLICATION_MODE'],
          profile_sha256=sha256(xml.read_bytes()).hexdigest(), rmw=env['RMW_IMPLEMENTATION']))
